@@ -205,7 +205,6 @@ function PostPage({ post, active }: { post: Post; active: boolean }) {
       ))}
 
       {voiceText && voice === "playing" && <div className="voice-line blur">{voiceText}</div>}
-      {post.caption && <p className="caption">{post.caption}</p>}
 
       <div className="rail" onClick={(e) => e.stopPropagation()}>
         <div className="rail-item">

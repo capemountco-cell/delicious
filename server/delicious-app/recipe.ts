@@ -177,13 +177,32 @@ export function motionPrompt(r: Recipe): string {
   return `${r.motion}. Smooth, natural, subtle motion in a semi-realistic anime style; the camera stays mostly steady; she stays fully clothed in ${r.outfit}; keep the scene, lighting and character exactly as in the image; no text or captions.`;
 }
 
-/** Instructions for the text model that writes the caption and the voice line. */
-export function copyPrompt(r: Recipe): string {
-  return `You write short social-feed copy for an original, fictional adult anime character.
-Character: a woman ${r.age} with ${r.hair}; outfit: ${r.outfit}; setting: ${r.scene}; expression: ${r.expression}.
-Return JSON with:
-- "caption": at most 90 characters, playful and flirty, at most two emoji, no hashtags.
-- "voice_line": one or two sentences (at most 220 characters) she says to the viewer in first person: warm, teasing, flirty and a little sultry, PG-13, nothing explicit, no names of real people.`;
+/** Spoken lines for the voice button. Picked locally (no paid text model): warm, teasing, PG-13. */
+export const VOICE_LINES = [
+  "Hey you. I was hoping you'd stop by.",
+  "There you are. I saved you a spot right next to me.",
+  "Don't look at me like that... unless you mean it.",
+  "Took you long enough. I was starting to miss you.",
+  "Stay a little longer? I promise I'm good company.",
+  "You keep scrolling back to me. I noticed.",
+  "Come closer. I want to tell you a secret.",
+  "Is it warm in here, or is it just you?",
+  "I dressed up tonight. Tell me it was worth it.",
+  "Careful. I might just steal your whole evening.",
+  "Mm, I like it when you smile like that.",
+  "Pretend you didn't see me wink. Or don't.",
+  "I've got all night. Do you?",
+  "You look like trouble. The good kind.",
+  "Say something sweet, and I'll say something sweeter.",
+  "Right on time. I was just thinking about you.",
+  "Let's keep this between us, okay?",
+  "One more minute with me. That's all I ask.",
+  "If you're shy, I'll do the talking.",
+  "Go on, tell me I'm your favorite.",
+];
+
+export function voiceLine(rand: Rand = Math.random): string {
+  return pick(VOICE_LINES, rand);
 }
 
 export const UPLOAD_DESCRIBE_PROMPT = `You describe photos for an illustrator who will draw a completely different, original fictional character in a similar scene.

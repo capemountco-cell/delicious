@@ -6,7 +6,7 @@
 // A post is visible in the feed as soon as its image exists; the video replaces it when ready.
 import { chatJSON, generateImage, pollVideo, startVideo } from "./ai.ts";
 import { download, insert, MEDIA_BUCKET, patch, publicURL, rest, settings, toBase64, upload, UPLOAD_BUCKET } from "./db.ts";
-import { copyPrompt, imagePrompt, motionPrompt, newRecipe, recipeFromUpload, recipeKey, UPLOAD_DESCRIBE_PROMPT, type Recipe } from "./recipe.ts";
+import { imagePrompt, motionPrompt, newRecipe, recipeFromUpload, recipeKey, UPLOAD_DESCRIBE_PROMPT, voiceLine, type Recipe } from "./recipe.ts";
 
 type Post = {
   id: string;
@@ -84,10 +84,8 @@ async function makeOneImage(imageModel: string, textModel: string): Promise<stri
     }
 
     const prompt = imagePrompt(recipe);
-    const [copy, png] = await Promise.all([
-      chatJSON(textModel, "You write short, playful social copy. Reply only with JSON.", copyPrompt(recipe)).catch(() => ({})),
-      generateImage(imageModel, prompt),
-    ]);
+    // Only the image costs an OpenAI call; there is no caption, and the voice line comes from a local list.
+    const png = await generateImage(imageModel, prompt);
     const path = `images/${post.id}.png`;
     await upload(MEDIA_BUCKET, path, png, "image/png");
     await patch("delicious_posts", `id=eq.${post.id}`, {
@@ -96,8 +94,8 @@ async function makeOneImage(imageModel: string, textModel: string): Promise<stri
       recipe_key: post.recipe_key ?? recipeKey(recipe),
       image_prompt: prompt,
       motion_prompt: post.motion_prompt ?? motionPrompt(recipe),
-      caption: typeof copy.caption === "string" ? copy.caption.slice(0, 120) : null,
-      voice_line: typeof copy.voice_line === "string" ? copy.voice_line.slice(0, 300) : "Hey you. I was hoping you'd stop by.",
+      caption: null,
+      voice_line: voiceLine(),
       image_path: path,
       error: null,
       ready_at: new Date().toISOString(),

@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test server/delicious-app/recipe.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyPrompt, imagePrompt, motionPrompt, newRecipe, recipeFromUpload, recipeKey, SCENES, UPLOAD_DESCRIBE_PROMPT } from "./recipe.ts";
+import { imagePrompt, VOICE_LINES, voiceLine, motionPrompt, newRecipe, recipeFromUpload, recipeKey, SCENES, UPLOAD_DESCRIBE_PROMPT } from "./recipe.ts";
 
 function seeded(seed: number) {
   let s = seed >>> 0;
@@ -61,7 +61,8 @@ test("uploads keep the scene but always get a new character", () => {
 test("motion and copy prompts stay clothed and PG-13", () => {
   const r = newRecipe(seeded(11));
   assert.match(motionPrompt(r), /fully clothed/);
-  assert.match(copyPrompt(r), /PG-13/);
+  assert.ok(VOICE_LINES.includes(voiceLine(seeded(2))));
+  assert.ok(VOICE_LINES.every((l) => l.length > 0 && l.length <= 220));
   assert.match(UPLOAD_DESCRIBE_PROMPT, /possible_minor/);
   assert.match(UPLOAD_DESCRIBE_PROMPT, /Never describe the person's face/);
 });

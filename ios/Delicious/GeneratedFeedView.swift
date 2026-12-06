@@ -277,13 +277,6 @@ private struct PostPageView: View {
                         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial))
                         .transition(.opacity)
                 }
-                if let caption = post.caption {
-                    Text(caption)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.7), radius: 8)
-                        .lineLimit(3)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 18)
