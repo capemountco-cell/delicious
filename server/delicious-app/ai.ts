@@ -1,8 +1,8 @@
 // Calls to OpenAI (images, text, vision), xAI (video) and ElevenLabs (voice). Keys stay on the server.
 import { fromBase64 } from "./db.ts";
 
-// Delicious has its own OpenAI key; the project-wide key is only a fallback until it is set.
-const OPENAI = Deno.env.get("DELICIOUS_OPENAI_API_KEY") || Deno.env.get("OPENAI_API_KEY") || "";
+// This app has its own OpenAI key (the "Funimation" secret); the project-wide key is only a fallback until it is set.
+const OPENAI = Deno.env.get("Funimation") || Deno.env.get("OPENAI_API_KEY") || "";
 const XAI = Deno.env.get("XAI_API_KEY") ?? "";
 const ELEVEN = Deno.env.get("ELEVENLABS_API_KEY") ?? "";
 
