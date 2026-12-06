@@ -18,3 +18,6 @@ export const Trash = (p: P) => <svg {...base} {...p}><path d="M4 7h16M9 7V4.5h6V
 export const Clipboard = (p: P) => <svg {...base} {...p}><rect x="6" y="4.5" width="12" height="16" rx="2.5" /><path d="M9.5 3h5v3h-5z" /></svg>;
 export const Upload = (p: P) => <svg {...base} {...p}><path d="M12 16V4" /><path d="M7 9l5-5 5 5" /><path d="M4 16v3.5h16V16" /></svg>;
 export const Sparkle = (p: P) => <svg {...base} {...p}><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z" /></svg>;
+export const PlayCircle = (p: P) => <svg {...base} {...p}><circle cx="12" cy="12" r="9" /><path d="M10 8.5l5 3.5-5 3.5z" /></svg>;
+export const HeartOff = (p: P) => <svg {...base} {...p}><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" /><path d="M4 4l16 16" /></svg>;
+export const Chevron = (p: P) => <svg {...base} {...p}><path d="M9 6l6 6-6 6" /></svg>;

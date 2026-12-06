@@ -50,6 +50,8 @@ struct RootView: View {
                 .environment(model)
                 .environment(generated)
                 .presentationDragIndicator(.visible)
+                .presentationBackground(SettingsView.sheetBackground)
+                .presentationCornerRadius(24)
         }
         .fullScreenCover(item: $savedPlayer) { selection in
             GeneratedFeedView(isActive: true, fixedPosts: selection.posts, startID: selection.startID, onClose: { savedPlayer = nil })

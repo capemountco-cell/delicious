@@ -143,3 +143,31 @@ a { color: inherit; text-decoration: none; }
 .a2hs-step img { border-radius: 9px; display: block; }
 .a2hs-close { position: absolute; right: 8px; top: 8px; width: 44px; height: 44px; border: 0; padding: 0; background: transparent; color: #111; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 @keyframes a2hs-in { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* Settings: a dark sheet over the feed that blends into the black app. */
+.settings-backdrop { position: absolute; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-end; animation: settings-fade 0.2s ease-out; }
+.settings-sheet { position: relative; width: 100%; max-height: calc(100% - 20px - env(safe-area-inset-top)); overflow-y: auto; background: #0a0a0a; border-radius: 24px 24px 0 0; box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.09); padding-bottom: env(safe-area-inset-bottom); display: flex; flex-direction: column; animation: settings-rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.settings-grabber { width: 36px; height: 5px; border-radius: 3px; background: #3a3a3c; margin: 8px auto 0; flex: none; }
+.settings-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px 4px; }
+.settings-head h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.settings-close { width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, 0.08); color: #fff; display: flex; align-items: center; justify-content: center; }
+.settings-close svg { width: 16px; height: 16px; stroke-width: 2.4; }
+.settings-section { margin: 26px 20px 4px; font-size: 12px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: #8e8e93; }
+.settings-row { display: flex; align-items: center; gap: 14px; padding: 14px 20px; width: 100%; text-align: left; color: #fff; background: transparent; }
+.settings-icon { width: 22px; height: 22px; flex: none; stroke-width: 1.8; }
+.settings-text { flex: 1; min-width: 0; display: block; }
+.settings-text b { display: block; font-size: 16px; font-weight: 500; }
+.settings-text small { display: block; font-size: 13px; line-height: 18px; color: #8e8e93; margin-top: 2px; }
+.settings-divider { height: 1px; background: rgba(255, 255, 255, 0.07); margin-left: 56px; }
+.settings-tip { margin: 6px 20px 0 56px; font-size: 13px; line-height: 18px; color: #8e8e93; }
+.settings-danger b, .settings-danger .settings-icon { color: #ff6b6b; }
+.settings-danger:disabled { opacity: 0.5; }
+.settings-chevron { width: 16px; height: 16px; color: #636366; flex: none; }
+.settings-foot { margin-top: 56px; padding: 0 32px 40px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; color: #8e8e93; }
+.settings-foot svg { width: 20px; height: 20px; stroke-width: 1.6; }
+.settings-foot p { margin: 0; font-size: 13px; line-height: 18px; }
+.settings-foot .settings-version { font-size: 12px; letter-spacing: 0.02em; }
+.settings-sheet .switch[aria-checked="true"]::after { background: #0a0a0a; }
+@keyframes settings-rise { from { transform: translateY(100%); } }
+@keyframes settings-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .settings-backdrop, .settings-sheet { animation: none; } }

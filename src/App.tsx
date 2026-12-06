@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Bookmark, Close, Flame, Gear } from "./icons.tsx";
+import { Bookmark, Flame, Gear } from "./icons.tsx";
 import FeedView from "./views/Feed.tsx";
 import SavedView from "./views/Saved.tsx";
 import SettingsView from "./views/Settings.tsx";
@@ -32,16 +32,13 @@ export default function App() {
   return (
     <div className="stage">
       {/* The feed stays mounted so it keeps its place when you come back to it. */}
-      <div hidden={tab !== "feed"} style={{ position: "absolute", inset: 0 }}>
+      {/* Settings opens as a sheet over the (paused) feed, so the feed stays visible behind it. */}
+      <div hidden={tab === "saved"} style={{ position: "absolute", inset: 0 }}>
         <FeedView active={tab === "feed"} />
       </div>
       {tab === "saved" && <SavedView />}
       {tab === "settings" && <SettingsView />}
-      {tab === "settings" ? (
-        <a className="circle blur header-button" href="#/" aria-label="Close settings"><Close /></a>
-      ) : (
-        <a className="circle blur header-button" href="#/settings" aria-label="Settings"><Gear /></a>
-      )}
+      {tab !== "settings" && <a className="circle blur header-button" href="#/settings" aria-label="Settings"><Gear /></a>}
       <nav className="tabs blur" aria-label="Sections">
         <a className="tab" href="#/" aria-label="Feed" aria-current={tab === "feed" ? "page" : undefined}><Flame /></a>
         <a className="tab" href="#/saved" aria-label="Saved" aria-current={tab === "saved" ? "page" : undefined}><Bookmark /></a>
