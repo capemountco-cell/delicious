@@ -1,26 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { events, loadFeed, voiceFor, type Post } from "../lib/api.ts";
+import { rerankUpcoming } from "../../server/delicious-app/recommend.ts";
+import { loadFeed, voiceFor, type Post } from "../lib/api.ts";
 import { compact } from "../lib/links.ts";
-import { useLiked, useSoundOn } from "../lib/store.ts";
+import { deviceId, useAutoplay, useLiked, useSoundOn } from "../lib/store.ts";
+import { onTaste, recentTraits, session, track } from "../lib/taste.ts";
 import { Heart, Play, Share, Stop, Voice } from "../icons.tsx";
 import { Pager } from "./Pager.tsx";
 
-/** The main, auto-generated feed. */
+/** Re-orders the posts after the one on screen with what this session has shown so far. */
+function curate(list: Post[], current: number): Post[] {
+  const head = list.slice(0, current + 1);
+  const rest = list.slice(current + 1).map((p) => ({ ...p, recipe: p.traits ?? null, at: p.created_at }));
+  return [...head, ...rerankUpcoming(rest, session, recentTraits, deviceId(), current + 1)];
+}
+
+/** The main feed, ranked for this viewer and re-ranked after every swipe. */
 export default function FeedView({ active }: { active: boolean }) {
   const [posts, setPosts] = useState<Post[]>([]);
   const [next, setNext] = useState<string | null | undefined>(undefined);
-  const have = useRef<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const loading = useRef(false);
+  const have = useRef<string[]>([]);
+  const index = useRef(0);
+  const go = useRef<((step: number) => void) | null>(null);
 
   const more = useCallback(async () => {
-    if (loading.current || next === null) return;
+    if (loading.current) return;
     loading.current = true;
     try {
       const page = await loadFeed(have.current);
       const fresh = page.posts.filter((p) => !have.current.includes(p.id));
       have.current = [...have.current, ...fresh.map((p) => p.id)];
-      setPosts((old) => [...old, ...fresh]);
+      // New candidates join the queue and are curated with everything else not yet seen.
+      setPosts((old) => curate([...old, ...fresh], index.current));
       setNext(fresh.length ? page.next_before : null);
       setError(null);
     } catch (e) {
@@ -28,12 +40,30 @@ export default function FeedView({ active }: { active: boolean }) {
     } finally {
       loading.current = false;
     }
-  }, [next]);
+  }, []);
 
   useEffect(() => {
     more();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [more]);
+
+  // Every signal re-ranks what's coming at once; a strong one (like, voice, not interested) also
+  // fetches fresh candidates the server picked with it.
+  useEffect(
+    () =>
+      onTaste((strong) => {
+        setPosts((old) => curate(old, index.current));
+        if (strong) more();
+      }),
+    [more],
+  );
+
+  const onIndex = useCallback(
+    (i: number) => {
+      index.current = i;
+      if (posts.length - i <= 5 && next !== null) more();
+    },
+    [posts.length, next, more],
+  );
 
   if (!posts.length) {
     return (
@@ -58,14 +88,20 @@ export default function FeedView({ active }: { active: boolean }) {
   return (
     <>
       <div className="topbar"><span className="wordmark">Delicious</span></div>
-      <Pager items={posts} keyOf={(p) => p.id} onNearEnd={more} render={(p, isCurrent) => <PostPage post={p} active={active && isCurrent} />} />
-
+      <Pager
+        items={posts}
+        keyOf={(p) => p.id}
+        onIndex={onIndex}
+        goRef={go}
+        render={(p, isCurrent) => <PostPage post={p} active={active && isCurrent} onNotInterested={() => go.current?.(1)} />}
+      />
     </>
   );
 }
 
-export function PostPage({ post, active }: { post: Post; active: boolean }) {
+export function PostPage({ post, active, onNotInterested }: { post: Post; active: boolean; onNotInterested?: () => void }) {
   const [soundOn] = useSoundOn();
+  const [autoplay] = useAutoplay();
   const [liked, setLiked] = useLiked();
   const isLiked = liked.includes(post.id);
   const [paused, setPaused] = useState(false);
@@ -73,41 +109,53 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
   const [voice, setVoice] = useState<"idle" | "loading" | "playing">("idle");
   const [voiceText, setVoiceText] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [menu, setMenu] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastTap = useRef(0);
   const tapTimer = useRef<number>();
+  const pressTimer = useRef<number>();
+  const pressed = useRef(false);
 
-  // Engagement: a view when the post comes on screen, watch time when it leaves, a completion on each loop.
+  function flash(text: string, ms = 1800) {
+    setToast(text);
+    setTimeout(() => setToast(null), ms);
+  }
+
+  // Passive engagement: a view when the post comes on screen; when it leaves, how long it was
+  // watched against its length (under 3 s counts against it); a completion on every loop.
   useEffect(() => {
     if (!active) return;
-    setPaused(false);
-    events.add({ post_id: post.id, type: "view" });
+    setPaused(!autoplay);
+    track(post, { type: "view" });
     const started = performance.now();
-    let completed = false;
+    let loops = 0;
     let lastTime = 0;
     const v = videoRef.current;
+    const duration = () => (v && Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration * 1000) : 6000);
     const onTime = () => {
       if (!v) return;
-      if (!completed && v.currentTime + 0.5 < lastTime) {
-        completed = true;
-        events.add({ post_id: post.id, type: "complete" });
+      if (v.currentTime + 0.5 < lastTime && loops < 5) {
+        loops++;
+        track(post, { type: "complete", duration_ms: duration() });
       }
       lastTime = v.currentTime;
     };
     v?.addEventListener("timeupdate", onTime);
-    const stillTimer = !v ? window.setTimeout(() => events.add({ post_id: post.id, type: "complete" }), 6000) : undefined;
+    const stillTimer = !v ? window.setTimeout(() => track(post, { type: "complete", duration_ms: 6000 }), 6000) : undefined;
     return () => {
       v?.removeEventListener("timeupdate", onTime);
       clearTimeout(stillTimer);
-      events.add({ post_id: post.id, type: "watch", value_ms: Math.round(performance.now() - started) });
+      track(post, { type: "watch", value_ms: Math.round(performance.now() - started), duration_ms: duration() });
       audioRef.current?.pause();
       setVoice("idle");
       setVoiceText(null);
+      setMenu(false);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, post.id]);
 
-  // Play only the post on screen. Sound follows the Settings switch, and the voice line ducks it.
+  // Play only the post on screen (unless autoplay is off: then tap to play). Sound follows Settings.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -133,11 +181,14 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
   function like(on: boolean) {
     if (on === isLiked) return;
     setLiked(on ? [...liked, post.id] : liked.filter((id) => id !== post.id));
-    events.add({ post_id: post.id, type: on ? "like" : "unlike" });
-    events.flush(); // likes shape what the feed shows next, so send them right away
+    track(post, { type: on ? "like" : "unlike" });
   }
 
   function onTap(e: React.MouseEvent) {
+    if (pressed.current) {
+      pressed.current = false;
+      return; // the end of a long press, not a tap
+    }
     const now = Date.now();
     if (now - lastTap.current < 280) {
       clearTimeout(tapTimer.current);
@@ -151,15 +202,31 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
     lastTap.current = now;
   }
 
+  // Long press (or right-click) opens "Not interested".
+  function pressStart() {
+    clearTimeout(pressTimer.current);
+    pressTimer.current = window.setTimeout(() => {
+      pressed.current = true;
+      setMenu(true);
+    }, 550);
+  }
+  const pressEnd = () => clearTimeout(pressTimer.current);
+
+  function notInterested() {
+    setMenu(false);
+    track(post, { type: "not_interested" });
+    flash("Got it. You'll see less like this.");
+    onNotInterested?.();
+  }
+
   async function share() {
     const url = `${location.origin}${location.pathname}#/`;
-    events.add({ post_id: post.id, type: "share" });
+    track(post, { type: "share" });
     try {
       if (navigator.share) await navigator.share({ title: "Delicious", url });
       else {
         await navigator.clipboard.writeText(url);
-        setToast("Link copied");
-        setTimeout(() => setToast(null), 1800);
+        flash("Link copied");
       }
     } catch {
       /* cancelled */
@@ -175,6 +242,7 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
     setVoice("loading");
     try {
       const { url, text } = await voiceFor(post.id);
+      track(post, { type: "audio" }, { localOnly: true }); // the server logs voice plays itself
       const a = audioRef.current ?? new Audio();
       audioRef.current = a;
       a.src = url;
@@ -184,14 +252,25 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
       setVoice("playing");
     } catch (e) {
       setVoice("idle");
-      setToast((e as Error).message || "Voice isn't available right now");
-      setTimeout(() => setToast(null), 2200);
+      flash((e as Error).message || "Voice isn't available right now", 2200);
     }
   }
 
   const poster = post.image_url ?? undefined;
   return (
-    <div className={paused ? "paused" : ""} style={{ position: "absolute", inset: 0 }} onClick={onTap}>
+    <div
+      className={paused ? "paused" : ""}
+      style={{ position: "absolute", inset: 0 }}
+      onClick={onTap}
+      onPointerDown={pressStart}
+      onPointerUp={pressEnd}
+      onPointerLeave={pressEnd}
+      onPointerCancel={pressEnd}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenu(true);
+      }}
+    >
       {post.video_url ? (
         <video ref={videoRef} className="media" src={post.video_url} poster={poster} loop playsInline muted preload={active ? "auto" : "metadata"} />
       ) : (
@@ -208,7 +287,7 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
 
       {voiceText && voice === "playing" && <div className="voice-line blur">{voiceText}</div>}
 
-      <div className="rail" onClick={(e) => e.stopPropagation()}>
+      <div className="rail" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         <div className="rail-item">
           <button className={`circle blur ${isLiked ? "liked" : ""}`} aria-pressed={isLiked} aria-label={isLiked ? "Unlike" : "Like"} onClick={() => like(!isLiked)}>
             <Heart />
@@ -229,6 +308,15 @@ export function PostPage({ post, active }: { post: Post; active: boolean }) {
           </div>
         )}
       </div>
+
+      {menu && (
+        <div className="sheet-backdrop" onClick={(e) => { e.stopPropagation(); setMenu(false); }} onPointerDown={(e) => e.stopPropagation()}>
+          <div className="sheet glass" role="dialog" aria-label="Post options" onClick={(e) => e.stopPropagation()}>
+            <button className="pill" onClick={notInterested}>Not interested</button>
+            <button className="pill ghost" onClick={() => setMenu(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
       {toast && <div className="toast blur" role="status">{toast}</div>}
     </div>
   );

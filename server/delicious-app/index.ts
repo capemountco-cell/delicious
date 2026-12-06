@@ -9,10 +9,10 @@
 import { speak } from "./ai.ts";
 import { insert, MEDIA_BUCKET, patch, publicURL, removeObjects, rest, rpc, settings, sha256, upload, UPLOAD_BUCKET } from "./db.ts";
 import { tick } from "./generate.ts";
-import { type Candidate, learn, rank, type Signal } from "./recommend.ts";
+import { type Candidate, learn, type Popularity, publicTraits, rank, type Signal, type Traits } from "./recommend.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EVENT_TYPES = new Set(["view", "watch", "complete", "like", "unlike", "share"]);
+const EVENT_TYPES = new Set(["view", "watch", "complete", "like", "unlike", "share", "not_interested"]);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -81,24 +81,37 @@ async function feed(url: URL): Promise<Response> {
 }
 
 /**
- * The feed for one viewer. Their likes, shares, completions and watch time (sent by the apps) build a
- * taste profile, and the newest posts are ordered by it, so every like changes what comes next.
- * Posts already on the phone (`exclude`) and posts already watched are skipped; once everything is
- * watched, the best older ones come round again.
+ * The feed for one viewer, TikTok-style. Everything they do builds a taste profile: likes, shares,
+ * pressing to hear her voice, rewatches, "not interested", and passive watch time (leaving within
+ * 3 seconds counts against a look). Recent behaviour counts most. Posts are scored on taste match,
+ * popularity with everyone (new viewers start from what's popular) and freshness; seen posts and
+ * posts already on the phone (`exclude`) are skipped; consecutive posts are kept different and
+ * every fifth slot explores. Each post carries its traits and score so the app can re-rank the
+ * next few instantly after every swipe.
  */
 async function personalFeed(device: string, limit: number, excludeParam: string): Promise<Response> {
-  const exclude = new Set(excludeParam.split(",").filter((id) => UUID.test(id)).slice(0, 120));
-  const [posts, history]: [(PostRow & { recipe: Candidate["recipe"] })[], (Signal & { post_id: string; delicious_posts: { recipe: Candidate["recipe"] } | null })[]] = await Promise.all([
+  const exclude = new Set(excludeParam.split(",").filter((id) => UUID.test(id)).slice(0, 150));
+  type Row = PostRow & { recipe: Traits | null };
+  type History = { type: string; value_ms: number | null; duration_ms: number | null; post_id: string; created_at: string; delicious_posts: { recipe: Traits | null } | null };
+  const [posts, history, stats]: [Row[], History[], (Popularity & { post_id: string })[]] = await Promise.all([
     rest(`delicious_posts?${VISIBLE}&order=ready_at.desc&limit=400&select=${POST_COLUMNS},recipe`),
-    rest(`delicious_events?device_id=eq.${encodeURIComponent(device)}&type=in.(view,watch,complete,like,unlike,share)&order=created_at.desc&limit=1500&select=type,value_ms,post_id,delicious_posts(recipe)`),
+    rest(`delicious_events?device_id=eq.${encodeURIComponent(device)}&order=created_at.desc&limit=2000&select=type,value_ms,duration_ms,post_id,created_at,delicious_posts(recipe)`),
+    rest("delicious_post_stats?select=post_id,views,likes,completes,shares,audio_plays,quick_skips,not_interested&limit=5000"),
   ]);
-  const taste = learn(history.map((h) => ({ type: h.type, value_ms: h.value_ms, recipe: h.delicious_posts?.recipe })));
-  const seen = new Set(history.filter((h) => h.type === "view").map((h) => h.post_id));
+  const signals: Signal[] = history.map((h) => ({ type: h.type, value_ms: h.value_ms, duration_ms: h.duration_ms, recipe: h.delicious_posts?.recipe, at: h.created_at }));
+  const taste = learn(signals);
+  const seen = new Set(history.filter((h) => h.type === "view" || h.type === "not_interested").map((h) => h.post_id));
+  const recent = history.filter((h) => h.type === "view").slice(0, 2).reverse().map((h) => h.delicious_posts?.recipe ?? {});
+  const popularity = new Map(stats.map((s) => [s.post_id, s]));
   const candidates = posts.filter((p) => !exclude.has(p.id)).map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
-  const page = rank(candidates, taste, seen, device).slice(0, limit);
-  const stats = await statsFor(page.map((p) => p.id));
+  const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent }).slice(0, limit);
+  const items = page.map((p) => ({
+    ...publicPost(p, popularity.get(p.id) as Stats | undefined),
+    traits: publicTraits(p.recipe),
+    score: Math.round(p.score * 1000) / 1000,
+  }));
   // next_before is just a "there is more" marker here; the apps send what they already have as exclude.
-  return json({ posts: page.map((p) => publicPost(p, stats.get(p.id))), next_before: page.length === limit ? "more" : null });
+  return json({ posts: items, next_before: page.length === limit ? "more" : null });
 }
 
 async function postsByID(url: URL): Promise<Response> {
@@ -122,6 +135,7 @@ async function events(req: Request): Promise<Response> {
       post_id: String(e?.post_id ?? ""),
       type: String(e?.type ?? ""),
       value_ms: Number.isFinite(e?.value_ms) ? Math.max(0, Math.min(Math.round(e.value_ms), 3_600_000)) : null,
+      duration_ms: Number.isFinite(e?.duration_ms) && e.duration_ms > 0 ? Math.min(Math.round(e.duration_ms), 600_000) : null,
     }))
     .filter((e) => UUID.test(e.post_id) && EVENT_TYPES.has(e.type))
     .map((e) => ({ ...e, device_id: device, platform }));

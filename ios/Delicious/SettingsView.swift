@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(GeneratedModel.self) private var generated
     @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
+    @AppStorage(Settings.autoplayKey) private var autoplay = Settings.autoplayDefault
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
 
@@ -19,10 +20,13 @@ struct SettingsView: View {
                     Toggle(isOn: $soundOn) {
                         Label("Sound", systemImage: soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
                     }
+                    Toggle(isOn: $autoplay) {
+                        Label("Autoplay", systemImage: autoplay ? "play.circle.fill" : "play.slash")
+                    }
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Sound is off by default. When it's on, videos play with sound and a voice button appears on each post in the feed. Nothing in the feed can turn sound on by accident.")
+                    Text("Sound is off by default. When it's on, videos play with sound and a voice button appears on each post in the feed. Autoplay is on by default; turn it off and videos wait for a tap. Press and hold a post for "Not interested".")
                 }
 
                 Section {
@@ -36,8 +40,8 @@ struct SettingsView: View {
                     Text("Your likes")
                 } footer: {
                     Text(generated.likedIDs.isEmpty
-                        ? "Posts you like are saved in Saved, and every like teaches the feed what to show you next."
-                        : "\(generated.likedIDs.count) liked on this iPhone. They fill Saved and shape what the feed shows you next.")
+                        ? "Posts you like are saved in Saved, and every like, watch and skip teaches the feed what to show you next."
+                        : "\(generated.likedIDs.count) liked on this iPhone. They fill Saved. Likes, what you watch and what you skip shape what the feed shows you next.")
                 }
 
                 Section {

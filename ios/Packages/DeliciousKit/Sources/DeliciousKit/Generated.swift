@@ -12,16 +12,20 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
     public var hasVoice: Bool
     public var likes: Int
     public var createdAt: String
+    /// What she looks like and where (scene, outfit, hair…), for re-ranking on the phone.
+    public var traits: [String: String]?
+    /// The server's score for this viewer.
+    public var score: Double?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, caption, likes
+        case id, kind, caption, likes, traits, score
         case videoURL = "video_url"
         case imageURL = "image_url"
         case hasVoice = "has_voice"
         case createdAt = "created_at"
     }
 
-    public init(id: String, kind: String = "image", videoURL: URL? = nil, imageURL: URL? = nil, caption: String? = nil, hasVoice: Bool = false, likes: Int = 0, createdAt: String = "") {
+    public init(id: String, kind: String = "image", videoURL: URL? = nil, imageURL: URL? = nil, caption: String? = nil, hasVoice: Bool = false, likes: Int = 0, createdAt: String = "", traits: [String: String]? = nil, score: Double? = nil) {
         self.id = id
         self.kind = kind
         self.videoURL = videoURL
@@ -30,6 +34,8 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
         self.hasVoice = hasVoice
         self.likes = likes
         self.createdAt = createdAt
+        self.traits = traits
+        self.score = score
     }
 
     public init(from decoder: Decoder) throws {
@@ -42,6 +48,8 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
         hasVoice = try c.decodeIfPresent(Bool.self, forKey: .hasVoice) ?? false
         likes = max(0, try c.decodeIfPresent(Int.self, forKey: .likes) ?? 0)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        traits = try? c.decodeIfPresent([String: String].self, forKey: .traits)
+        score = try? c.decodeIfPresent(Double.self, forKey: .score)
     }
 
     /// Videos play, images get a slow drift; a post with neither is skipped.
@@ -61,23 +69,28 @@ public struct PostPage: Decodable, Sendable {
 /// Engagement sent to the server, so the admin page can show what people watch.
 public struct EngagementEvent: Codable, Hashable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case view, watch, complete, like, unlike, share
+        case view, watch, complete, like, unlike, share, audio
+        case notInterested = "not_interested"
     }
 
     public var postID: String
     public var type: Kind
     public var valueMs: Int?
+    /// Length of the video, so the server can tell a quick skip from watching it through.
+    public var durationMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case postID = "post_id"
         case type
         case valueMs = "value_ms"
+        case durationMs = "duration_ms"
     }
 
-    public init(postID: String, type: Kind, valueMs: Int? = nil) {
+    public init(postID: String, type: Kind, valueMs: Int? = nil, durationMs: Int? = nil) {
         self.postID = postID
         self.type = type
         self.valueMs = valueMs
+        self.durationMs = durationMs
     }
 }
 
@@ -158,10 +171,10 @@ public struct GeneratedAPI: Sendable {
     }
 
     /// The next posts ranked for this device. `exclude` is what the app already has, so nothing repeats.
-    public func feedURL(deviceID: String, exclude: [String] = [], limit: Int = 8) -> URL {
+    public func feedURL(deviceID: String, exclude: [String] = [], limit: Int = 10) -> URL {
         var comps = URLComponents(url: base.appendingPathComponent("feed"), resolvingAgainstBaseURL: false)!
         var items = [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "device_id", value: deviceID)]
-        if !exclude.isEmpty { items.append(URLQueryItem(name: "exclude", value: exclude.suffix(100).joined(separator: ","))) }
+        if !exclude.isEmpty { items.append(URLQueryItem(name: "exclude", value: exclude.suffix(140).joined(separator: ","))) }
         comps.queryItems = items
         return comps.url!
     }

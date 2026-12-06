@@ -1,48 +1,85 @@
-// Learns what people like from their engagement, then uses it two ways:
-//  * ranking: each viewer's feed is ordered by how well a post's traits match what they liked;
-//  * steering: new posts are generated with traits everyone likes more often (with room to explore).
-// Pure functions (no I/O) so they can be unit-tested with Node.
+// The Delicious recommendation engine, modelled on how TikTok describes its For You feed:
+//  * every interaction feeds a prediction score per post (likes, shares, pressing to hear her voice,
+//    rewatching, and above all passive watch time: leaving within 3 seconds says "not for me");
+//  * recent behaviour counts most, so taste follows the viewer in real time;
+//  * consecutive posts are kept different from each other, already-seen posts don't come back,
+//    and a share of slots explores new styles so the feed doesn't narrow into one look;
+//  * "Not interested" is a strong negative; new viewers start from what's popular.
+// The same file runs on the server (ranking pages, steering generation) and in the web app
+// (re-ranking the next few posts instantly after each swipe). Pure functions, unit-tested with Node.
 import { CAMERAS, EXPRESSIONS, EXTRAS, EYES, FIGURES, HAIR, LIGHTING, newRecipe, POSES, SCENES, SKIN, type Rand, type Recipe } from "./recipe.ts";
 
 export const TRAITS = ["scene", "outfit", "hair", "skin", "eyes", "figure", "pose", "expression", "camera", "lighting", "extra"] as const;
-type Trait = (typeof TRAITS)[number];
+export type Trait = (typeof TRAITS)[number];
+export type Traits = Partial<Record<Trait, string>>;
 
 /** How much each trait counts when matching a post to someone's taste. */
-const TRAIT_WEIGHT: Record<Trait, number> = {
+export const TRAIT_WEIGHT: Record<Trait, number> = {
   scene: 1.2, outfit: 1.2, hair: 1, figure: 1, skin: 0.8, pose: 0.7, expression: 0.6, eyes: 0.5, lighting: 0.5, camera: 0.4, extra: 0.3,
 };
 
-export type Signal = { type: string; value_ms?: number | null; recipe?: Partial<Recipe> | null };
+/** Leaving a post sooner than this counts against it. */
+export const QUICK_SKIP_MS = 3000;
+/** Videos are about 6 s; stills count as fully watched after 6 s. */
+export const DEFAULT_DURATION_MS = 6000;
+
+export type Signal = {
+  type: string;
+  value_ms?: number | null;
+  duration_ms?: number | null;
+  recipe?: Traits | null;
+  /** ISO time of the event; recent events count more. */
+  at?: string | null;
+};
 export type Affinity = Map<string, number>;
 
-/** A like counts most; a quick skip (under 1.5 s on screen) counts a little against. */
-export function signalWeight(type: string, valueMs?: number | null): number {
+/**
+ * What one interaction says about the post. Passive watching matters as much as taps:
+ * under 3 s is a clear "no", watching to the end is a "yes", and each loop (complete) adds more.
+ */
+export function signalWeight(type: string, valueMs?: number | null, durationMs?: number | null): number {
   switch (type) {
     case "like": return 3;
     case "unlike": return -3;
-    case "share": return 2;
-    case "complete": return 1;
+    case "share": return 2.5;
+    case "audio": return 2; // pressed to hear her voice
+    case "complete": return 1; // watched through (each loop counts)
+    case "not_interested": return -6;
     case "watch": {
-      const ms = valueMs ?? 0;
-      return ms < 1500 ? -0.3 : Math.min(ms / 8000, 1) * 0.8;
+      const ms = Math.max(0, valueMs ?? 0);
+      const dur = durationMs && durationMs > 0 ? durationMs : DEFAULT_DURATION_MS;
+      if (ms < Math.min(QUICK_SKIP_MS, dur * 0.8)) return -1.2;
+      return -0.2 + 1.7 * Math.min(ms / dur, 1); // 3 of 6 s ≈ +0.65, the whole video = +1.5
     }
     default: return 0;
   }
 }
 
+/** Recent behaviour counts most: double for this session (30 min), then halving every 3 days. */
+export function recencyWeight(at: string | null | undefined, now = Date.now()): number {
+  if (!at) return 1;
+  const ageMs = Math.max(0, now - Date.parse(at));
+  if (!Number.isFinite(ageMs)) return 1;
+  return (ageMs < 30 * 60_000 ? 2 : 1) * Math.pow(0.5, ageMs / (3 * 86_400_000));
+}
+
 const traitKey = (t: string, v: unknown) => `${t}:${v}`;
 
-/** Adds up the signals into a score per trait value ("hair:copper-red hair…" → 4.6). */
-export function learn(signals: Signal[]): Affinity {
-  const aff: Affinity = new Map();
-  for (const s of signals) {
-    const w = signalWeight(s.type, s.value_ms);
-    if (!w || !s.recipe) continue;
-    for (const t of TRAITS) {
-      const v = s.recipe[t];
-      if (typeof v === "string" && v) aff.set(traitKey(t, v), (aff.get(traitKey(t, v)) ?? 0) + w);
-    }
+/** Adds one signal to a taste profile (a score per trait value). */
+export function addSignal(aff: Affinity, s: Signal, now = Date.now()): Affinity {
+  const w = signalWeight(s.type, s.value_ms, s.duration_ms) * recencyWeight(s.at, now);
+  if (!w || !s.recipe) return aff;
+  for (const t of TRAITS) {
+    const v = s.recipe[t];
+    if (typeof v === "string" && v) aff.set(traitKey(t, v), (aff.get(traitKey(t, v)) ?? 0) + w);
   }
+  return aff;
+}
+
+/** Builds a taste profile from a history of signals. */
+export function learn(signals: Signal[], now = Date.now()): Affinity {
+  const aff: Affinity = new Map();
+  for (const s of signals) addSignal(aff, s, now);
   return aff;
 }
 
@@ -53,8 +90,8 @@ export function unit(text: string): number {
   return h / 2 ** 32;
 }
 
-/** How well a recipe matches a taste, roughly -5..5. */
-export function match(recipe: Partial<Recipe> | null | undefined, aff: Affinity): number {
+/** How well a post's traits match a taste, roughly -8..8. */
+export function match(recipe: Traits | null | undefined, aff: Affinity): number {
   if (!recipe) return 0;
   let s = 0;
   for (const t of TRAITS) {
@@ -64,20 +101,106 @@ export function match(recipe: Partial<Recipe> | null | undefined, aff: Affinity)
   return s;
 }
 
-export type Candidate = { id: string; recipe: Partial<Recipe> | null; at: string };
+/** How many traits of a post the viewer has no opinion on yet (for exploration). */
+export function novelty(recipe: Traits | null | undefined, aff: Affinity): number {
+  if (!recipe) return 0;
+  let n = 0;
+  for (const t of TRAITS) {
+    const v = recipe[t];
+    if (typeof v === "string" && Math.abs(aff.get(traitKey(t, v)) ?? 0) < 0.5) n += TRAIT_WEIGHT[t];
+  }
+  return n;
+}
+
+/** How alike two posts look (0..1), for keeping consecutive posts different. */
+export function similarity(a: Traits | null | undefined, b: Traits | null | undefined): number {
+  if (!a || !b) return 0;
+  let same = 0;
+  let total = 0;
+  for (const t of ["scene", "outfit", "hair", "skin", "figure", "pose"] as const) {
+    total += TRAIT_WEIGHT[t];
+    if (a[t] && a[t] === b[t]) same += TRAIT_WEIGHT[t];
+  }
+  return same / total;
+}
+
+/** Engagement from everyone, as a 0..~1 quality score (new viewers start from what's popular). */
+export type Popularity = { views: number; likes: number; completes: number; shares: number; audio_plays: number; quick_skips?: number; not_interested?: number };
+export function quality(s: Popularity | undefined): number {
+  if (!s) return 0;
+  const good = 3 * Math.max(0, s.likes) + 2.5 * s.shares + 2 * s.audio_plays + s.completes;
+  const bad = 1.2 * (s.quick_skips ?? 0) + 6 * (s.not_interested ?? 0);
+  return Math.max(-1, Math.min(1.5, (good - bad) / (Number(s.views) + 6)));
+}
+
+export type Candidate = { id: string; recipe: Traits | null; at: string };
+export type Ranked<T> = T & { score: number };
 
 /**
- * Orders posts for one viewer: taste match, plus a boost for new posts, minus posts they've
- * already seen, plus a little stable randomness so the feed keeps exploring.
+ * Orders posts for one viewer (TikTok-style): a prediction score from taste match, popularity and
+ * freshness; already-seen posts go last; then a pass that keeps each post different from the two
+ * before it, with every fifth slot given to something new to explore.
  */
-export function rank<T extends Candidate>(posts: T[], aff: Affinity, seen: Set<string>, seed: string, now = Date.now()): T[] {
-  const scored = posts.map((p) => {
+export function rank<T extends Candidate>(
+  posts: T[],
+  aff: Affinity,
+  seen: Set<string>,
+  seed: string,
+  opts: { now?: number; popularity?: Map<string, Popularity>; recent?: Traits[] } = {},
+): Ranked<T>[] {
+  const now = opts.now ?? Date.now();
+  const pool = posts.map((p) => {
     const ageHours = Math.max(0, (now - Date.parse(p.at)) / 3_600_000) || 0;
-    const score = match(p.recipe, aff) + 1.5 * Math.exp(-ageHours / 48) - (seen.has(p.id) ? 10 : 0) + 0.9 * unit(seed + p.id);
-    return { p, score };
+    const score =
+      match(p.recipe, aff) +
+      1.2 * quality(opts.popularity?.get(p.id)) +
+      1.2 * Math.exp(-ageHours / 48) +
+      0.6 * unit(seed + p.id) -
+      (seen.has(p.id) ? 12 : 0);
+    return { ...p, score };
   });
-  scored.sort((a, b) => b.score - a.score);
-  return scored.map((s) => s.p);
+  return diversify(pool, aff, opts.recent ?? [], seed);
+}
+
+/** Greedy pick: best score, minus likeness to the last two picks; every fifth slot explores. */
+export function diversify<T extends Candidate & { score: number }>(pool: T[], aff: Affinity, recent: Traits[], seed: string, offset = 0): T[] {
+  const left = [...pool];
+  const out: T[] = [];
+  const last: (Traits | null)[] = [...recent.slice(-2)];
+  while (left.length) {
+    // Exploration slots are fixed positions in the feed (5th, 10th…), so re-ranking never pushes them away.
+    const explore = (offset + out.length) % 5 === 4 && aff.size > 0;
+    let best = 0;
+    let bestValue = -Infinity;
+    for (let i = 0; i < left.length; i++) {
+      const p = left[i];
+      const alike = Math.max(0, ...last.map((r) => similarity(p.recipe, r)));
+      const value = explore
+        ? novelty(p.recipe, aff) + unit(seed + "x" + p.id) + (p.score < -6 ? -20 : 0)
+        : p.score - 2.5 * alike;
+      if (value > bestValue) {
+        bestValue = value;
+        best = i;
+      }
+    }
+    const [pick] = left.splice(best, 1);
+    out.push(pick);
+    last.push(pick.recipe);
+    if (last.length > 2) last.shift();
+  }
+  return out;
+}
+
+/**
+ * In the app, right after each swipe, like, voice press or "not interested": re-orders the posts
+ * not yet on screen using this session's signals on top of the server's score. Instant, no network.
+ * `offset` is the feed position of the first upcoming post.
+ */
+export function rerankUpcoming<T extends Candidate & { score?: number }>(upcoming: T[], session: Affinity, recent: Traits[], seed: string, offset = 0): T[] {
+  const pool = upcoming.map((p) => ({ ...p, score: (p.score ?? 0) + 1.5 * match(p.recipe, session) }));
+  const order = diversify(pool, session, recent, seed, offset);
+  const byID = new Map(upcoming.map((p) => [p.id, p]));
+  return order.map((p) => byID.get(p.id)!);
 }
 
 function pickWeighted<T>(list: readonly T[], trait: Trait, aff: Affinity, rand: Rand, label: (x: T) => string = String): T {
@@ -109,4 +232,12 @@ export function steeredRecipe(aff: Affinity, rand: Rand = Math.random): Recipe {
     lighting: pickWeighted(LIGHTING, "lighting", aff, rand),
     extra: pickWeighted(EXTRAS, "extra", aff, rand),
   };
+}
+
+/** The traits a post shares with the apps (no prompts, nothing private). */
+export function publicTraits(recipe: Traits | null | undefined): Traits | null {
+  if (!recipe) return null;
+  const out: Traits = {};
+  for (const t of TRAITS) if (typeof recipe[t] === "string") out[t] = recipe[t];
+  return out;
 }

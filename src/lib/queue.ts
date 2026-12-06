@@ -1,6 +1,12 @@
 // Batches engagement events and sends them in groups (at most 50 per request, like the server accepts).
 
-export type EngagementEvent = { post_id: string; type: "view" | "watch" | "complete" | "like" | "unlike" | "share"; value_ms?: number };
+export type EngagementEvent = {
+  post_id: string;
+  type: "view" | "watch" | "complete" | "like" | "unlike" | "share" | "audio" | "not_interested";
+  value_ms?: number;
+  /** Length of the video, so the server can tell a quick skip from watching it through. */
+  duration_ms?: number;
+};
 
 export class EventQueue {
   private items: EngagementEvent[] = [];

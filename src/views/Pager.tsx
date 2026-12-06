@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 
 /** Full-screen vertical pager: one item per screen, swipe or scroll to snap to the next. */
 export function Pager<T>(props: {
@@ -8,10 +8,14 @@ export function Pager<T>(props: {
   start?: number;
   onIndex?: (index: number) => void;
   onNearEnd?: () => void;
+  /** Lets the parent move to the next or previous page (e.g. after "Not interested"). */
+  goRef?: MutableRefObject<((step: number) => void) | null>;
 }) {
-  const { items, keyOf, render, start = 0, onIndex, onNearEnd } = props;
+  const { items, keyOf, render, start = 0, onIndex, onNearEnd, goRef } = props;
   const ref = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(start);
+  const onIndexRef = useRef(onIndex);
+  onIndexRef.current = onIndex;
 
   useEffect(() => {
     const el = ref.current;
@@ -26,7 +30,12 @@ export function Pager<T>(props: {
     const io = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
-          if (e.isIntersecting) setIndex(Number((e.target as HTMLElement).dataset.index));
+          if (!e.isIntersecting) continue;
+          const i = Number((e.target as HTMLElement).dataset.index);
+          // Tell the parent before re-rendering, so anything the post just left reports
+          // (watch time) is learned with the new position already set.
+          onIndexRef.current?.(i);
+          setIndex(i);
         }
       },
       { root: el, threshold: 0.6 },
@@ -36,10 +45,14 @@ export function Pager<T>(props: {
   }, [items.length]);
 
   useEffect(() => {
-    onIndex?.(index);
     if (index >= items.length - 3) onNearEnd?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, items.length]);
+
+  useEffect(() => {
+    if (!goRef) return;
+    goRef.current = (step) => ref.current?.scrollTo({ top: (index + step) * ref.current.clientHeight, behavior: "smooth" });
+  }, [goRef, index]);
 
   // Arrow keys and j/k move one page on desktop.
   useEffect(() => {

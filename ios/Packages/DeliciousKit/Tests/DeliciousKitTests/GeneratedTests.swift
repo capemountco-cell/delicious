@@ -29,7 +29,7 @@ final class GeneratedTests: XCTestCase {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         XCTAssertEqual(items.first(where: { $0.name == "device_id" })?.value, "ios-1")
         XCTAssertEqual(items.first(where: { $0.name == "exclude" })?.value, "a,b")
-        XCTAssertEqual(items.first(where: { $0.name == "limit" })?.value, "8")
+        XCTAssertEqual(items.first(where: { $0.name == "limit" })?.value, "10")
         XCTAssertNil(URLComponents(url: api.feedURL(deviceID: "x"), resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "exclude" }))
     }
 

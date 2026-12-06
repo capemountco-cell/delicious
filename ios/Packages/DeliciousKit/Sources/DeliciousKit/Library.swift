@@ -105,6 +105,9 @@ public enum PreloadWindow {
 /// Settings keys and defaults, shared by the app and the tests.
 public enum Settings {
     public static let soundOnKey = "delicious.soundOn"
+    /// Videos play by themselves unless switched off (then tap to play).
+    public static let autoplayKey = "delicious.autoplay"
+    public static let autoplayDefault = true
     public static let serverParsingKey = "delicious.serverParsing"
     public static let resumeKey = "delicious.resume"
 

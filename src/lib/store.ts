@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 const KEYS = {
   sound: "delicious.soundOn",
+  autoplay: "delicious.autoplay",
   device: "delicious.deviceId",
   liked: "delicious.liked",
   admin: "delicious.adminToken",
@@ -44,6 +45,9 @@ function useStored<T>(key: string, fallback: T): [T, (v: T) => void] {
 /** Sound is off unless switched on in Settings. */
 export const useSoundOn = () => useStored<boolean>(KEYS.sound, false);
 export const soundOn = () => read<boolean>(KEYS.sound, false);
+
+/** Videos play by themselves unless switched off in Settings (then tap to play). */
+export const useAutoplay = () => useStored<boolean>(KEYS.autoplay, true);
 
 export function deviceId(): string {
   let id = read<string | null>(KEYS.device, null);

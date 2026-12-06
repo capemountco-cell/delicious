@@ -50,12 +50,14 @@ async function topUp(dailyCap: number): Promise<string | null> {
   since.setUTCHours(0, 0, 0, 0);
   const today: { id: string }[] = await rest(`delicious_posts?created_at=gte.${since.toISOString()}&select=id`);
   if (today.length >= dailyCap) return null;
-  // Every like steers what gets made next: new recipes lean toward traits people liked in the last two weeks.
+  // Everyone's engagement steers what gets made next: new recipes lean toward traits people liked,
+  // watched through or asked to hear in the last two weeks (and away from quick skips).
   const twoWeeks = new Date(Date.now() - 14 * 86_400_000).toISOString();
-  const recent: { type: string; delicious_posts: { recipe: Recipe } | null }[] = await rest(
-    `delicious_events?type=in.(like,unlike,share,complete)&created_at=gte.${twoWeeks}&order=created_at.desc&limit=3000&select=type,delicious_posts(recipe)`,
+  type Row = { type: string; value_ms: number | null; duration_ms: number | null; created_at: string; delicious_posts: { recipe: Recipe } | null };
+  const recent: Row[] = await rest(
+    `delicious_events?type=in.(like,unlike,share,complete,audio,not_interested,watch)&created_at=gte.${twoWeeks}&order=created_at.desc&limit=4000&select=type,value_ms,duration_ms,created_at,delicious_posts(recipe)`,
   ).catch(() => []);
-  const taste = learn(recent.map((e) => ({ type: e.type, recipe: e.delicious_posts?.recipe })));
+  const taste = learn(recent.map((e) => ({ type: e.type, value_ms: e.value_ms, duration_ms: e.duration_ms, recipe: e.delicious_posts?.recipe, at: e.created_at })));
   for (let i = 0; i < 5; i++) {
     const recipe = steeredRecipe(taste);
     try {

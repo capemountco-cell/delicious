@@ -20,6 +20,11 @@ final class GeneratedModel {
 
     var liked: Set<String> { Set(likedIDs) }
 
+    /// What this session has shown about the viewer's taste, learned on the spot.
+    @ObservationIgnored private(set) var session = SessionTaste()
+    /// Index of the post on screen in the feed; everything after it can be re-ranked.
+    @ObservationIgnored var currentIndex = 0
+
     @ObservationIgnored private var batcher = EventBatcher()
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private let api: GeneratedAPI?
@@ -57,7 +62,7 @@ final class GeneratedModel {
         do {
             let page = try await api.feed(deviceID: deviceID, exclude: posts.map(\.id))
             let before = posts.count
-            posts = PostList.appending(page.posts, to: posts)
+            posts = curated(PostList.appending(page.posts, to: posts))
             reachedEnd = page.nextBefore == nil || posts.count == before
             errorMessage = nil
         } catch {
@@ -90,8 +95,7 @@ final class GeneratedModel {
             savedPosts.removeAll { $0.id == post.id }
         }
         defaults.set(likedIDs, forKey: Self.likedKey)
-        record(EngagementEvent(postID: post.id, type: on ? .like : .unlike))
-        flush()
+        track(post, EngagementEvent(postID: post.id, type: on ? .like : .unlike))
     }
 
     func clearLikes() {
@@ -115,6 +119,28 @@ final class GeneratedModel {
             savedError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
         savedLoaded = true
+    }
+
+    // MARK: Curation
+
+    /// Records an interaction: sent to the server (unless `localOnly`, for voice plays, which the
+    /// server logs itself) and learned here at once, then the posts after the one on screen are
+    /// re-ranked so the next swipes reflect it. Strong signals also fetch fresh candidates.
+    func track(_ post: Post, _ event: EngagementEvent, localOnly: Bool = false) {
+        if !localOnly { record(event) }
+        session.learn(event.type, traits: post.traits, valueMs: event.valueMs, durationMs: event.durationMs)
+        guard event.type != .view else { return }
+        posts = curated(posts)
+        let strong: Set<EngagementEvent.Kind> = [.like, .unlike, .share, .audio, .notInterested]
+        if strong.contains(event.type) {
+            flush()
+            Task { await loadMore() }
+        }
+    }
+
+    private func curated(_ list: [Post]) -> [Post] {
+        let start = min(currentIndex + 1, list.count)
+        return Array(list[..<start]) + session.rerank(Array(list[start...]), seed: deviceID, offset: start)
     }
 
     // MARK: Engagement

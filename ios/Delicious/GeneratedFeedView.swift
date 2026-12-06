@@ -16,6 +16,7 @@ struct GeneratedFeedView: View {
     @Environment(GeneratedModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
+    @AppStorage(Settings.autoplayKey) private var autoplay = Settings.autoplayDefault
 
     @State private var position: String?
 
@@ -54,7 +55,8 @@ struct GeneratedFeedView: View {
                                 isPaused: playback.isPaused,
                                 soundOn: soundOn,
                                 voice: voice,
-                                onTogglePause: { playback.togglePause() }
+                                onTogglePause: { playback.togglePause() },
+                                onNotInterested: { notInterested(in: post) }
                             )
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(post.id)
@@ -81,7 +83,7 @@ struct GeneratedFeedView: View {
         .onChange(of: position) { _, _ in
             voice.stop()
             focusCurrent()
-            if !isFixed, let i = currentIndex, i >= posts.count - 3 {
+            if !isFixed, let i = currentIndex, i >= posts.count - 5 {
                 Task { await model.loadMore() }
             }
         }
@@ -123,7 +125,10 @@ struct GeneratedFeedView: View {
         .animation(.easeOut(duration: 0.2), value: voice.errorMessage)
         .onAppear {
             playback.configure(posts: posts, muted: muted)
-            playback.onLoop = { id in model.record(EngagementEvent(postID: id, type: .complete)) }
+            playback.onLoop = { id in
+                guard let post = posts.first(where: { $0.id == id }) else { return }
+                model.track(post, EngagementEvent(postID: id, type: .complete, durationMs: playback.durationMs(of: id)))
+            }
             focusCurrent()
         }
     }
@@ -159,28 +164,40 @@ struct GeneratedFeedView: View {
         guard isActive, let index = currentIndex else { return }
         let post = posts[index]
         guard playback.currentID != post.id || playback.watchStart == nil else { return }
+        // Move the "on screen" marker first, so learning from the post just left re-ranks only
+        // what comes after the one now showing.
+        if !isFixed { model.currentIndex = index }
         leaveCurrent()
-        playback.focus(on: index)
-        model.record(EngagementEvent(postID: post.id, type: .view))
+        playback.focus(on: index, autoplay: autoplay)
+        model.track(post, EngagementEvent(postID: post.id, type: .view))
         if post.videoURL == nil {
             // Stills count as watched through after six seconds on screen.
-            let id = post.id
             playback.stillTimer = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 guard !Task.isCancelled else { return }
-                model.record(EngagementEvent(postID: id, type: .complete))
+                model.track(post, EngagementEvent(postID: post.id, type: .complete, durationMs: Taste.defaultDurationMs))
             }
         }
     }
 
-    /// Records how long the post on screen was watched.
+    /// Records how long the post on screen was watched, against its length: leaving within
+    /// 3 seconds tells the feed this look isn't for them.
     private func leaveCurrent() {
-        if let id = playback.currentID, let start = playback.watchStart {
-            model.record(EngagementEvent(postID: id, type: .watch, valueMs: Int(Date().timeIntervalSince(start) * 1000)))
+        if let id = playback.currentID, let start = playback.watchStart, let post = posts.first(where: { $0.id == id }) {
+            let watched = Int(Date().timeIntervalSince(start) * 1000)
+            model.track(post, EngagementEvent(postID: id, type: .watch, valueMs: watched, durationMs: playback.durationMs(of: id)))
         }
         playback.watchStart = nil
         playback.stillTimer?.cancel()
         playback.stillTimer = nil
+    }
+
+    /// "Not interested": a strong signal, then straight on to the next post.
+    private func notInterested(in post: Post) {
+        model.track(post, EngagementEvent(postID: post.id, type: .notInterested))
+        if let i = posts.firstIndex(where: { $0.id == post.id }), i + 1 < posts.count {
+            withAnimation(.easeInOut(duration: 0.3)) { position = posts[i + 1].id }
+        }
     }
 
     @ViewBuilder
@@ -222,11 +239,13 @@ private struct PostPageView: View {
     let soundOn: Bool
     let voice: VoicePlayer
     let onTogglePause: () -> Void
+    let onNotInterested: () -> Void
 
     @Environment(GeneratedModel.self) private var model
     @State private var hearts: [HeartBurst] = []
     @State private var drift = false
     @State private var shareItem: URL?
+    @State private var showOptions = false
 
     var body: some View {
         GeometryReader { geo in
@@ -273,8 +292,16 @@ private struct PostPageView: View {
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { location in doubleTap(at: location) }
             .onTapGesture { onTogglePause() }
+            .onLongPressGesture(minimumDuration: 0.5) { showOptions = true }
         }
         .onAppear { drift = true }
+        .confirmationDialog("Post options", isPresented: $showOptions, titleVisibility: .hidden) {
+            Button("Not interested", role: .destructive) { onNotInterested() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You'll see less like this.")
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: showOptions)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(post.caption ?? "Post")
     }
@@ -329,7 +356,7 @@ private struct PostPageView: View {
                         ShareLink(item: url, message: Text(post.caption ?? "")) {
                             railIcon(systemImage: "square.and.arrow.up", tint: .white)
                         }
-                        .simultaneousGesture(TapGesture().onEnded { model.record(EngagementEvent(postID: post.id, type: .share)) })
+                        .simultaneousGesture(TapGesture().onEnded { model.track(post, EngagementEvent(postID: post.id, type: .share)) })
                         .accessibilityLabel("Share")
                         railLabel("Share").accessibilityHidden(true)
                     }
@@ -425,7 +452,7 @@ final class PostPlayback {
         self.muted = muted
     }
 
-    func focus(on index: Int) {
+    func focus(on index: Int, autoplay: Bool = true) {
         guard posts.indices.contains(index) else { return }
         let keep = Set(PreloadWindow.indices(around: index, count: posts.count, radius: 1).compactMap { i -> String? in
             posts[i].videoURL == nil ? nil : posts[i].id
@@ -442,11 +469,17 @@ final class PostPlayback {
             slots[id] = slot
         }
         currentID = posts[index].id
-        isPaused = false
+        isPaused = !autoplay // with autoplay off, videos wait for a tap
         watchStart = Date()
         for (id, slot) in slots {
-            if id == currentID { slot.play() } else { slot.rewindAndPause() }
+            if id == currentID, !isPaused { slot.play() } else { slot.rewindAndPause() }
         }
+    }
+
+    /// Length of a post's video in ms, once known (stills and unknown lengths count as 6 s).
+    func durationMs(of id: String) -> Int {
+        guard let seconds = slots[id]?.player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 else { return Taste.defaultDurationMs }
+        return Int(seconds * 1000)
     }
 
     func togglePause() {
@@ -504,6 +537,8 @@ final class VoicePlayer {
                 }
                 self.player = player
                 self.text = voice.text
+                // Pressing to hear her is a strong "more like this" (the server logs it itself).
+                model.track(post, EngagementEvent(postID: post.id, type: .audio), localOnly: true)
                 self.isLoading = false
                 self.isPlaying = true
                 player.play()

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newRecipe, SCENES } from "./recipe.ts";
-import { learn, match, rank, signalWeight, steeredRecipe, unit } from "./recommend.ts";
+import { addSignal, learn, match, quality, rank, recencyWeight, rerankUpcoming, signalWeight, similarity, steeredRecipe, unit } from "./recommend.ts";
 
 function seeded(seed: number) {
   let s = seed >>> 0;
@@ -11,43 +11,97 @@ function seeded(seed: number) {
     return s / 2 ** 32;
   };
 }
+const NOW = Date.parse("2026-12-06T12:00:00Z");
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
 
-test("likes count most, unlikes cancel them, quick skips count a little against", () => {
-  assert.equal(signalWeight("like"), 3);
+test("passive watching: under 3 seconds is a no, watching through is a yes", () => {
+  assert.ok(signalWeight("watch", 1200, 6000) < -1);
+  assert.ok(signalWeight("watch", 2900, 10000) < 0, "under 3 s on a 10 s video");
+  assert.ok(signalWeight("watch", 5000, 10000) > 0, "half of a 10 s video");
+  assert.ok(signalWeight("watch", 10000, 10000) > signalWeight("watch", 5000, 10000), "longer is better");
+  assert.ok(signalWeight("watch", 6000) >= 1.4, "default duration is 6 s");
+  assert.ok(signalWeight("watch", 2000, 2000) > 0, "a whole very short clip is not a skip");
+});
+
+test("explicit signals: like, share and voice are positive; unlike cancels; not interested is strongly negative", () => {
   assert.equal(signalWeight("like") + signalWeight("unlike"), 0);
-  assert.ok(signalWeight("watch", 500) < 0);
-  assert.ok(signalWeight("watch", 8000) > 0);
+  assert.ok(signalWeight("audio") > 0 && signalWeight("share") > signalWeight("audio"));
+  assert.ok(signalWeight("not_interested") < -signalWeight("like"));
   assert.equal(signalWeight("view"), 0);
 });
 
-test("a liked post's traits score higher than others", () => {
-  const liked = newRecipe(seeded(1));
-  const aff = learn([{ type: "like", recipe: liked }]);
-  assert.ok(match(liked, aff) > 3);
-  assert.equal(match(newRecipe(seeded(99)), new Map()), 0);
-  const unliked = learn([{ type: "like", recipe: liked }, { type: "unlike", recipe: liked }]);
-  assert.equal(match(liked, unliked), 0);
+test("recent behaviour counts most", () => {
+  assert.equal(recencyWeight(ago(60_000), NOW) > 1.9, true);
+  assert.ok(recencyWeight(ago(3 * 86_400_000), NOW) < 0.51);
+  assert.equal(recencyWeight(null, NOW), 1);
+});
+
+test("a liked post's traits score higher; quick skips push them down", () => {
+  const r = newRecipe(seeded(1));
+  assert.ok(match(r, learn([{ type: "like", recipe: r }], NOW)) > 3);
+  assert.ok(match(r, learn([{ type: "watch", value_ms: 800, recipe: r }, { type: "watch", value_ms: 900, recipe: r }], NOW)) < 0);
+  assert.equal(match(r, learn([{ type: "like", recipe: r }, { type: "unlike", recipe: r }], NOW)), 0);
+});
+
+test("popular posts rank first for a brand-new viewer", () => {
+  const at = ago(3_600_000);
+  const posts = [0, 1, 2, 3].map((i) => ({ id: `p${i}`, recipe: newRecipe(seeded(i + 20)), at }));
+  const popularity = new Map([["p3", { views: 20, likes: 12, completes: 30, shares: 3, audio_plays: 4 }]]);
+  assert.equal(rank(posts, new Map(), new Set(), "new-viewer", { now: NOW, popularity })[0].id, "p3");
+  assert.ok(quality({ views: 10, likes: 0, completes: 0, shares: 0, audio_plays: 0, quick_skips: 10 }) < 0);
 });
 
 test("ranking puts posts like the ones you liked first, and seen posts last", () => {
-  const now = Date.parse("2026-12-06T12:00:00Z");
-  const at = new Date(now - 3_600_000).toISOString();
+  const at = ago(3_600_000);
   const pool = SCENES[0];
   const liked = { ...newRecipe(seeded(3)), scene: pool.scene, outfit: pool.outfits[0] };
-  const aff = learn([{ type: "like", recipe: liked }, { type: "like", recipe: liked }]);
+  const aff = learn([{ type: "like", recipe: liked }, { type: "like", recipe: liked }], NOW);
   const similar = { id: "similar", recipe: { ...newRecipe(seeded(4)), scene: liked.scene, outfit: liked.outfit, hair: liked.hair }, at };
   const other = { id: "other", recipe: { ...newRecipe(seeded(5)), scene: SCENES[5].scene, outfit: SCENES[5].outfits[0] }, at };
   const seenOne = { id: "seen", recipe: { ...liked }, at };
-  const order = rank([other, seenOne, similar], aff, new Set(["seen"]), "device-a", now).map((p) => p.id);
+  const order = rank([other, seenOne, similar], aff, new Set(["seen"]), "device-a", { now: NOW }).map((p) => p.id);
   assert.equal(order[0], "similar");
   assert.equal(order.at(-1), "seen");
 });
 
+test("consecutive posts are kept different, and every fifth slot explores", () => {
+  const at = ago(3_600_000);
+  const fav = { ...newRecipe(seeded(8)), scene: SCENES[1].scene, outfit: SCENES[1].outfits[0] };
+  const aff = learn([{ type: "like", recipe: fav }, { type: "like", recipe: fav }, { type: "like", recipe: fav }], NOW);
+  const twins = Array.from({ length: 6 }, (_, i) => ({ id: `twin${i}`, recipe: { ...newRecipe(seeded(30 + i)), scene: fav.scene, outfit: fav.outfit }, at }));
+  const others = Array.from({ length: 6 }, (_, i) => {
+    const s = SCENES[6 + i];
+    return { id: `other${i}`, recipe: { ...newRecipe(seeded(60 + i)), scene: s.scene, outfit: s.outfits[0] }, at };
+  });
+  const order = rank([...twins, ...others], aff, new Set(), "dev", { now: NOW });
+  for (let i = 2; i < 6; i++) {
+    const run = order.slice(i - 2, i + 1).every((p) => p.id.startsWith("twin"));
+    assert.ok(!run, "never three near-identical posts in a row");
+  }
+  assert.ok(order[0].id.startsWith("twin"), "the best match still comes first");
+  assert.ok(order[4].id.startsWith("other"), "slot five explores");
+  assert.ok(similarity(twins[0].recipe, twins[1].recipe) > 0.4);
+});
+
+test("re-ranking after a swipe moves similar posts up and skipped looks down, instantly", () => {
+  const at = ago(60_000);
+  const a = { ...newRecipe(seeded(40)), scene: SCENES[3].scene, outfit: SCENES[3].outfits[0] };
+  const b = { ...newRecipe(seeded(41)), scene: SCENES[9].scene, outfit: SCENES[9].outfits[0] };
+  const upcoming = [
+    { id: "like-b", recipe: { ...newRecipe(seeded(42)), scene: b.scene, outfit: b.outfit, hair: b.hair }, at, score: 1 },
+    { id: "like-a", recipe: { ...newRecipe(seeded(43)), scene: a.scene, outfit: a.outfit, hair: a.hair }, at, score: 0.5 },
+  ];
+  const session = new Map();
+  addSignal(session, { type: "watch", value_ms: 900, duration_ms: 6000, recipe: b, at }, NOW); // skipped b in under 3 s
+  addSignal(session, { type: "like", recipe: a, at }, NOW); // liked a
+  assert.deepEqual(rerankUpcoming(upcoming, session, [], "dev").map((p) => p.id), ["like-a", "like-b"]);
+});
+
 test("ranking is stable for the same viewer and inputs", () => {
-  const at = new Date().toISOString();
+  const at = ago(0);
   const posts = Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, recipe: newRecipe(seeded(i + 10)), at }));
-  const a = rank(posts, new Map(), new Set(), "dev", Date.parse(at)).map((p) => p.id);
-  const b = rank(posts, new Map(), new Set(), "dev", Date.parse(at)).map((p) => p.id);
+  const a = rank(posts, new Map(), new Set(), "dev", { now: NOW }).map((p) => p.id);
+  const b = rank(posts, new Map(), new Set(), "dev", { now: NOW }).map((p) => p.id);
   assert.deepEqual(a, b);
   assert.ok(unit("x") >= 0 && unit("x") < 1);
 });
@@ -63,5 +117,5 @@ test("new recipes lean toward liked traits but keep exploring", () => {
     assert.ok(SCENES.find((s) => s.scene === r.scene)!.outfits.includes(r.outfit), "outfit still matches its scene");
   }
   const share = hits / 1000;
-  assert.ok(share > 0.12 && share < 0.6, `liked scene share ${share}`); // random would be about 0.07
+  assert.ok(share > 0.12 && share < 0.6, `liked scene share ${share}`);
 });

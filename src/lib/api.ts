@@ -1,4 +1,5 @@
 import { APP_API } from "../config.ts";
+import type { Traits } from "../../server/delicious-app/recommend.ts";
 import { EventQueue, type EngagementEvent } from "./queue.ts";
 import { adminToken, deviceId, setAdminToken } from "./store.ts";
 
@@ -11,6 +12,10 @@ export type Post = {
   has_voice: boolean;
   likes: number;
   created_at: string;
+  /** What she looks like and where (setting, outfit, hair…), for re-ranking on the phone. */
+  traits?: Traits | null;
+  /** The server's score for this viewer. */
+  score?: number;
 };
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -22,8 +27,8 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 /** Next posts ranked for this device. `have` is what's already loaded (newest last), so nothing repeats. */
 export function loadFeed(have: string[]): Promise<{ posts: Post[]; next_before: string | null }> {
-  const q = new URLSearchParams({ limit: "8", device_id: deviceId() });
-  if (have.length) q.set("exclude", have.slice(-100).join(","));
+  const q = new URLSearchParams({ limit: "10", device_id: deviceId() });
+  if (have.length) q.set("exclude", have.slice(-140).join(","));
   return call(`/feed?${q}`);
 }
 
