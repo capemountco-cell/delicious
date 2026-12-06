@@ -1,0 +1,85 @@
+import DeliciousKit
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
+    @AppStorage(Settings.resumeKey) private var resume = Settings.resumeDefault
+    @AppStorage(Settings.serverParsingKey) private var serverParsing = Settings.serverParsingDefault
+    @State private var confirmClear = false
+
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "1.0") (\(info?["CFBundleVersion"] as? String ?? "1"))"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle(isOn: $soundOn) {
+                        Label("Sound", systemImage: soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    }
+                    Toggle(isOn: $resume) {
+                        Label("Resume where I left off", systemImage: "arrow.uturn.forward")
+                    }
+                } header: {
+                    Text("Playback")
+                } footer: {
+                    Text("Sound is off by default. Videos stay silent unless this switch is on. The player has no sound buttons, so nothing there can turn it on by accident.")
+                }
+
+                Section {
+                    Toggle(isOn: $serverParsing) {
+                        Label("Use Delicious server", systemImage: "server.rack")
+                    }
+                } header: {
+                    Text("Finding videos")
+                } footer: {
+                    Text("The server reads links for you and remembers results for a few hours. Your phone reads the link itself when the server is off or finds nothing.")
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        confirmClear = true
+                    } label: {
+                        Label("Delete all feeds", systemImage: "trash")
+                    }
+                    .disabled(model.feeds.isEmpty)
+                } header: {
+                    Text("Library")
+                } footer: {
+                    Text(model.feeds.isEmpty ? "No saved feeds." : "\(model.feeds.count) saved \(model.feeds.count == 1 ? "feed" : "feeds"), \(model.feeds.reduce(0) { $0 + $1.videos.count }) videos.")
+                }
+
+                Section {
+                    LabeledContent("Version", value: version)
+                } header: {
+                    Text("About")
+                } footer: {
+                    Text("Open links from Shortcuts or other apps with delicious://open?url= followed by the link.")
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+            }
+            .confirmationDialog("Delete all feeds?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Delete all", role: .destructive) { model.removeAll() }
+            } message: {
+                Text("This removes every saved link from this iPhone.")
+            }
+            .onChange(of: soundOn) { _, on in
+                AudioPolicy.apply(soundOn: on)
+            }
+        }
+    }
+}

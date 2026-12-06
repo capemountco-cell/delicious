@@ -1,0 +1,106 @@
+name: iOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server parser tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --experimental-strip-types --no-warnings --test server/delicious-api/parse.test.ts
+
+  ios:
+    name: Test & build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Core package tests
+        working-directory: ios/Packages/DeliciousKit
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee ../../core-tests.log
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+
+      - name: App tests (simulator)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ids = [d["udid"] for runtime, ds in sorted(devices.items(), reverse=True) if "iOS" in runtime for d in ds if d["name"].startswith("iPhone")]
+          print(ids[0])')
+          echo "Simulator: $UDID"
+          mkdir -p build
+          xcodebuild test \
+            -project Delicious.xcodeproj \
+            -scheme Delicious \
+            -destination "id=$UDID" \
+            -derivedDataPath build/TestData \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build/app-tests.log | grep -E "error:|Test Case .* (passed|failed)|Executed|TEST (SUCCEEDED|FAILED)"
+
+      - name: Build Release (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Delicious.xcodeproj \
+            -scheme Delicious \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build/xcodebuild.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+          test -d build/DerivedData/Build/Products/Release-iphoneos/Delicious.app
+
+      - name: Package IPA
+        working-directory: ios/build
+        run: |
+          rm -rf Payload Delicious.ipa
+          mkdir Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/Delicious.app Payload/
+          plutil -p Payload/Delicious.app/Info.plist | grep -E "CFBundle(Identifier|DisplayName|ShortVersionString)|MinimumOSVersion"
+          zip -qry Delicious.ipa Payload
+          ls -lh Delicious.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Delicious-ipa
+          path: ios/build/Delicious.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-logs
+          path: |
+            ios/core-tests.log
+            ios/build/app-tests.log
+            ios/build/xcodebuild.log
+          if-no-files-found: ignore
