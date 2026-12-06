@@ -26,7 +26,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Sound is off by default. When it's on, videos play with sound and a voice button appears on each post in the feed. Autoplay is on by default; turn it off and videos wait for a tap. Press and hold a post for "Not interested".")
+                    Text("Sound is off by default. When it's on, videos play with sound and a voice button appears on each post in the feed. Autoplay is on by default; turn it off and videos wait for a tap. Press and hold a post for “Not interested”.")
                 }
 
                 Section {
