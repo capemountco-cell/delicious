@@ -300,7 +300,6 @@ export function PostPage({ post, active, onNotInterested }: { post: Post; active
         </div>
         <div className="rail-item">
           <button className="circle blur" aria-label="Share" onClick={share}><Share /></button>
-          <span>Share</span>
         </div>
         {/* The voice button exists only when sound is switched on in Settings. */}
         {soundOn && post.has_voice && (

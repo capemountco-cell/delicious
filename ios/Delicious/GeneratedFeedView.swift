@@ -359,7 +359,6 @@ private struct PostPageView: View {
                         }
                         .simultaneousGesture(TapGesture().onEnded { model.track(post, EngagementEvent(postID: post.id, type: .share)) })
                         .accessibilityLabel("Share")
-                        railLabel("Share").accessibilityHidden(true)
                     }
                 }
 
