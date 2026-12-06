@@ -191,6 +191,9 @@ export function repeatPenalty(n: number): number {
   return 1.5 * (1 - (0.75 * Math.pow(0.5, n) + 0.25));
 }
 
+/** Posts at least this alike (0..1) count as look-alikes for the "never three in a row" rule. */
+export const THIRD_ALIKE = 0.6;
+
 export type Candidate = { id: string; recipe: Traits | null; at: string };
 export type Ranked<T> = T & { score: number };
 
@@ -238,10 +241,13 @@ export function diversify<T extends Candidate & { score: number }>(pool: T[], af
     let bestValue = -Infinity;
     for (let i = 0; i < left.length; i++) {
       const p = left[i];
-      const alike = Math.max(0, ...last.map((r) => similarity(p.recipe, r)));
+      const sims = last.map((r) => similarity(p.recipe, r));
+      const alike = Math.max(0, ...sims);
+      // Never three look-alikes in a row, however strong the taste for them (unless nothing else is left).
+      const third = sims.length === 2 && Math.min(...sims) >= THIRD_ALIKE ? 20 : 0;
       const value = explore
-        ? novelty(p.recipe, aff) + unit(seed + "x" + p.id) + (p.score < -6 ? -20 : 0)
-        : p.score - 2.5 * alike - repeatPenalty(scenes.get(p.recipe?.scene ?? "") ?? 0);
+        ? novelty(p.recipe, aff) + unit(seed + "x" + p.id) + (p.score < -6 ? -20 : 0) - third
+        : p.score - 2.5 * alike - repeatPenalty(scenes.get(p.recipe?.scene ?? "") ?? 0) - third;
       if (value > bestValue) {
         bestValue = value;
         best = i;

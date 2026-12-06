@@ -13,6 +13,9 @@ public enum Taste {
     ]
     static let lookTraits: Set<String> = ["scene", "outfit", "hair", "skin", "figure", "pose"]
 
+    /// Posts at least this alike count as look-alikes for the "never three in a row" rule.
+    static let thirdAlike = 0.6
+
     /// Leaving a post sooner than this counts against it.
     public static let quickSkipMs = 3000
     public static let defaultDurationMs = 6000
@@ -112,10 +115,13 @@ public struct SessionTaste: Sendable {
             var best = 0
             var bestValue = -Double.infinity
             for (i, item) in left.enumerated() {
-                let alike = last.map { Taste.similarity(item.post.traits, $0) }.max() ?? 0
+                let sims = last.map { Taste.similarity(item.post.traits, $0) }
+                let alike = sims.max() ?? 0
+                // Never three look-alikes in a row, however strong the taste for them (unless nothing else is left).
+                let third = sims.count == 2 && (sims.min() ?? 0) >= Taste.thirdAlike ? 20.0 : 0
                 let value = explore
-                    ? Taste.novelty(item.post.traits, affinity) + Taste.unit(seed + "x" + item.post.id) + (item.score < -6 ? -20 : 0)
-                    : item.score - 2.5 * alike - Taste.repeatPenalty(scenes[item.post.traits?["scene"] ?? ""] ?? 0)
+                    ? Taste.novelty(item.post.traits, affinity) + Taste.unit(seed + "x" + item.post.id) + (item.score < -6 ? -20 : 0) - third
+                    : item.score - 2.5 * alike - Taste.repeatPenalty(scenes[item.post.traits?["scene"] ?? ""] ?? 0) - third
                 if value > bestValue {
                     bestValue = value
                     best = i

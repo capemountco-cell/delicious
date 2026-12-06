@@ -161,3 +161,14 @@ test("one scene doesn't fill a page: repeats are cut more each time, down to a f
   const order = diversify(pool, new Map(), [], "s").map((p) => p.id);
   assert.ok(order.indexOf("b") < 3, order.join(" "));
 });
+
+test("never three look-alikes in a row, even right after liking that look", async () => {
+  const t = (scene: string, outfit: string, hair = "h1") => ({ scene, outfit, hair, skin: "s", figure: "f", pose: "p" });
+  const session = learn([{ type: "like", recipe: t("pool", "bikini"), at: new Date().toISOString() }]);
+  for (const [k, v] of session) session.set(k, v * 2);
+  const twins = [0, 1, 2, 3].map((i) => ({ id: "twin" + i, recipe: t("pool", "bikini", "t" + i), at: "", score: 2 }));
+  const others = [0, 1, 2, 3].map((i) => ({ id: "other" + i, recipe: t("s" + i, "o" + i, "x" + i), at: "", score: 1.5 }));
+  const order = rerankUpcoming([...twins, ...others], session, [], "dev", 0).map((p) => p.id);
+  assert.ok(order[0].startsWith("twin"));
+  for (let i = 2; i < order.length; i++) assert.ok(!order.slice(i - 2, i + 1).every((id) => id.startsWith("twin")), order.join(" "));
+});
