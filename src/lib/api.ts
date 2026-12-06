@@ -16,6 +16,8 @@ export type Post = {
   traits?: Traits | null;
   /** The server's score for this viewer. */
   score?: number;
+  /** This post's place in the feed: its id, or id#n when the feed has come round to it again. */
+  key?: string;
 };
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {

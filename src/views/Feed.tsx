@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { rerankUpcoming } from "../../server/delicious-app/recommend.ts";
+import { extendFeed, rerankUpcoming } from "../../server/delicious-app/recommend.ts";
 import { loadFeed, voiceFor, type Post } from "../lib/api.ts";
 import { compact } from "../lib/links.ts";
 import { deviceId, useAutoplay, useLiked, useSoundOn } from "../lib/store.ts";
@@ -21,7 +21,8 @@ export default function FeedView({ active }: { active: boolean }) {
   const [next, setNext] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const loading = useRef(false);
-  const have = useRef<string[]>([]);
+  const list = useRef<Post[]>([]);
+  const retry = useRef<number>();
   const index = useRef(0);
   const go = useRef<((step: number) => void) | null>(null);
   const [swipes, setSwipes] = useState(0);
@@ -30,15 +31,24 @@ export default function FeedView({ active }: { active: boolean }) {
     if (loading.current) return;
     loading.current = true;
     try {
-      const page = await loadFeed(have.current);
-      const fresh = page.posts.filter((p) => !have.current.includes(p.id));
-      have.current = [...have.current, ...fresh.map((p) => p.id)];
-      // New candidates join the queue and are curated with everything else not yet seen.
-      setPosts((old) => curate([...old, ...fresh], index.current));
-      setNext(fresh.length ? page.next_before : null);
+      const page = await loadFeed(list.current.map((p) => p.id));
+      // New candidates (or, once everything's been seen, earlier posts coming round again) join
+      // the queue and are curated with everything else not yet on screen.
+      const grown = extendFeed(list.current, page.posts);
+      const added = grown.length > list.current.length;
+      list.current = curate(grown, index.current);
+      setPosts(list.current);
+      setNext(page.next_before);
       setError(null);
+      // Nothing to add right now (only posts just seen): try again shortly, the spinner stays.
+      if (!added && page.next_before) {
+        clearTimeout(retry.current);
+        retry.current = window.setTimeout(() => more(), 15_000);
+      }
     } catch (e) {
       setError(String((e as Error).message));
+      clearTimeout(retry.current);
+      retry.current = window.setTimeout(() => more(), 15_000);
     } finally {
       loading.current = false;
     }
@@ -46,6 +56,7 @@ export default function FeedView({ active }: { active: boolean }) {
 
   useEffect(() => {
     more();
+    return () => clearTimeout(retry.current);
   }, [more]);
 
   // Every signal re-ranks what's coming at once; a strong one (like, voice, not interested) also
@@ -53,7 +64,8 @@ export default function FeedView({ active }: { active: boolean }) {
   useEffect(
     () =>
       onTaste((strong) => {
-        setPosts((old) => curate(old, index.current));
+        list.current = curate(list.current, index.current);
+        setPosts(list.current);
         if (strong) more();
       }),
     [more],
@@ -93,7 +105,8 @@ export default function FeedView({ active }: { active: boolean }) {
       <div className="topbar"><span className="wordmark">Funimation</span></div>
       <Pager
         items={posts}
-        keyOf={(p) => p.id}
+        keyOf={(p) => p.key ?? p.id}
+        footer={<div className="center"><div className="loader" aria-label="Loading more" /></div>}
         onIndex={onIndex}
         goRef={go}
         render={(p, isCurrent) => <PostPage post={p} active={active && isCurrent} onNotInterested={() => go.current?.(1)} />}

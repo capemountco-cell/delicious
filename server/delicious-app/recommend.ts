@@ -268,10 +268,34 @@ export function diversify<T extends Candidate & { score: number }>(pool: T[], af
  * `offset` is the feed position of the first upcoming post.
  */
 export function rerankUpcoming<T extends Candidate & { score?: number }>(upcoming: T[], session: Affinity, recent: Traits[], seed: string, offset = 0): T[] {
-  const pool = upcoming.map((p) => ({ ...p, score: (p.score ?? 0) + 1.5 * match(p.recipe, session) }));
-  const order = diversify(pool, session, recent, seed, offset);
-  const byID = new Map(upcoming.map((p) => [p.id, p]));
-  return order.map((p) => byID.get(p.id)!);
+  // By position, not id: the same post can be in the queue twice once the feed comes round again.
+  const pool = upcoming.map((p, i) => ({ ...p, score: (p.score ?? 0) + 1.5 * match(p.recipe, session), slot: i }));
+  return diversify(pool, session, recent, seed, offset).map((p) => upcoming[p.slot]);
+}
+
+/** A post seen within this many swipes isn't shown again yet. */
+export const REPEAT_GAP = 8;
+
+/**
+ * The feed never ends: new posts are added, and once everything has been seen the server sends
+ * earlier ones again (best taste match first). A repeat is skipped if it was shown within the last
+ * REPEAT_GAP posts, and gets its own `key` (id#n) so the app can show it as a separate page.
+ */
+export function extendFeed<T extends { id: string; key?: string }>(list: T[], page: T[], gap = REPEAT_GAP): T[] {
+  const out = [...list];
+  for (const p of page) {
+    let last = -1;
+    let count = 0;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i].id === p.id) {
+        last = i;
+        count++;
+      }
+    }
+    if (last >= 0 && last >= out.length - gap) continue;
+    out.push({ ...p, key: count ? `${p.id}#${count}` : p.id });
+  }
+  return out;
 }
 
 function pickWeighted<T>(list: readonly T[], trait: Trait, aff: Affinity, rand: Rand, label: (x: T) => string = String): T {
@@ -309,6 +333,6 @@ export function steeredRecipe(aff: Affinity, rand: Rand = Math.random): Recipe {
 export function publicTraits(recipe: Traits | null | undefined): Traits | null {
   if (!recipe) return null;
   const out: Traits = {};
-  for (const t of TRAITS) if (typeof recipe[t] === "string") out[t] = recipe[t];
+  for (const t of TRAITS) if (typeof recipe[t] === "string" && recipe[t]) out[t] = recipe[t];
   return out;
 }

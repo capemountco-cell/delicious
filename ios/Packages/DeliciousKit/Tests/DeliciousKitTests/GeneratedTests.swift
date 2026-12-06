@@ -108,4 +108,19 @@ final class GeneratedTests: XCTestCase {
         XCTAssertEqual(CountFormat.compact(25_400), "25K")
         XCTAssertEqual(CountFormat.compact(2_000_000), "2M")
     }
+
+    func testFeedNeverEndsAndRepeatsAreSpacedOut() {
+        let ids = (0..<10).map { "p\($0)" }
+        let page = ids.map { Post(id: $0, imageURL: URL(string: "https://cdn.example.com/\($0).png")) }
+        var list = PostList.extending([], with: page)
+        XCTAssertEqual(list.map(\.feedKey), ids)
+        // The two just seen are skipped; everything else comes round again, 8+ swipes apart.
+        list = PostList.extending(list, with: [page[9], page[8]] + page)
+        XCTAssertEqual(list.dropFirst(10).map(\.feedKey), ids.map { $0 + "#1" })
+        for i in PostList.repeatGap..<list.count {
+            XCTAssertFalse(list[(i - PostList.repeatGap)..<i].contains { $0.id == list[i].id }, "repeat too soon at \(i)")
+        }
+        XCTAssertEqual(Set(list.map(\.feedKey)).count, list.count)
+        XCTAssertEqual(list[10].id, "p0", "a repeat keeps its real id for engagement")
+    }
 }

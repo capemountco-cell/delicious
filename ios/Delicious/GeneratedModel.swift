@@ -62,11 +62,27 @@ final class GeneratedModel {
         do {
             let page = try await api.feed(deviceID: deviceID, exclude: posts.map(\.id))
             let before = posts.count
-            posts = curated(PostList.appending(page.posts, to: posts))
-            reachedEnd = page.nextBefore == nil || posts.count == before
+            // New posts, or once everything's been seen, earlier ones coming round again.
+            posts = curated(PostList.extending(posts, with: page.posts))
+            // Only "the end" when there are no posts at all yet; otherwise the feed never ends.
+            reachedEnd = page.nextBefore == nil && posts.isEmpty
             errorMessage = nil
+            if posts.count == before, !posts.isEmpty { retrySoon() }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            if !posts.isEmpty { retrySoon() }
+        }
+    }
+
+    /// Nothing to add right now (only posts just seen, or no connection): try again shortly.
+    /// The spinner at the end of the feed stays meanwhile.
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    private func retrySoon() {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            self?.retryTask = nil
+            await self?.loadMore()
         }
     }
 

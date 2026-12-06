@@ -172,3 +172,29 @@ test("never three look-alikes in a row, even right after liking that look", asyn
   assert.ok(order[0].startsWith("twin"));
   for (let i = 2; i < order.length; i++) assert.ok(!order.slice(i - 2, i + 1).every((id) => id.startsWith("twin")), order.join(" "));
 });
+
+test("the feed never ends: posts come round again, never within the last 8, each with its own key", async () => {
+  const { extendFeed, REPEAT_GAP } = await import("./recommend.ts");
+  const ids = Array.from({ length: 10 }, (_, i) => "p" + i);
+  let list = extendFeed([], ids.map((id) => ({ id })));
+  assert.deepEqual(list.map((p) => p.key), ids);
+  // The server sends the two just seen first: skipped. Everything else comes round, 8+ swipes apart.
+  list = extendFeed(list, ["p9", "p8", ...ids].map((id) => ({ id })));
+  assert.deepEqual(list.slice(10).map((p) => p.key), ids.map((id) => id + "#1"));
+  for (let i = REPEAT_GAP; i < list.length; i++) {
+    const window = list.slice(i - REPEAT_GAP, i).map((p) => p.id);
+    assert.ok(!window.includes(list[i].id), `repeat too soon at ${i}`);
+  }
+  assert.equal(new Set(list.map((p) => p.key)).size, list.length, "keys are unique");
+});
+
+test("re-ranking keeps both copies of a post that's in the queue twice", () => {
+  const at = new Date().toISOString();
+  const queue = [
+    { id: "a", key: "a", recipe: { scene: "pool" }, at, score: 1 },
+    { id: "b", key: "b", recipe: { scene: "beach" }, at, score: 2 },
+    { id: "a", key: "a#1", recipe: { scene: "pool" }, at, score: 1 },
+  ];
+  const out = rerankUpcoming(queue, new Map(), [], "s");
+  assert.deepEqual(out.map((p) => p.key).sort(), ["a", "a#1", "b"]);
+});

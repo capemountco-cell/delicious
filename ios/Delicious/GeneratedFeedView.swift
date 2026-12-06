@@ -29,13 +29,15 @@ struct GeneratedFeedView: View {
     }
 
     private var posts: [Post] { fixedPosts ?? model.posts }
+    /// Scroll id of the spinner after the last post.
+    private static let endID = "feed-end"
     private var isFixed: Bool { fixedPosts != nil }
     @State private var playback = PostPlayback()
     @State private var voice = VoicePlayer()
 
     private var currentIndex: Int? {
         guard let position else { return posts.isEmpty ? nil : 0 }
-        return posts.firstIndex(where: { $0.id == position })
+        return posts.firstIndex(where: { $0.feedKey == position })
     }
 
     var body: some View {
@@ -47,11 +49,11 @@ struct GeneratedFeedView: View {
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
-                        ForEach(posts) { post in
+                        ForEach(posts, id: \.feedKey) { post in
                             PostPageView(
                                 post: post,
-                                slot: playback.slots[post.id],
-                                isCurrent: isActive && playback.currentID == post.id,
+                                slot: playback.slots[post.feedKey],
+                                isCurrent: isActive && playback.currentID == post.feedKey,
                                 isPaused: playback.isPaused,
                                 soundOn: soundOn,
                                 voice: voice,
@@ -59,7 +61,16 @@ struct GeneratedFeedView: View {
                                 onNotInterested: { notInterested(in: post) }
                             )
                             .containerRelativeFrame([.horizontal, .vertical])
-                            .id(post.id)
+                            .id(post.feedKey)
+                        }
+                        // The feed never ends: past the last post, a spinner while more arrive.
+                        if !isFixed {
+                            ProgressView()
+                                .controlSize(.large)
+                                .tint(.white)
+                                .accessibilityLabel("Loading more")
+                                .containerRelativeFrame([.horizontal, .vertical])
+                                .id(Self.endID)
                         }
                     }
                     .scrollTargetLayout()
@@ -75,13 +86,21 @@ struct GeneratedFeedView: View {
         .task {
             if posts.isEmpty, !isFixed { await model.loadMore() }
         }
-        .onChange(of: posts) { _, posts in
+        .onChange(of: posts) { old, posts in
             playback.configure(posts: posts, muted: muted)
-            if position == nil, let first = posts.first { position = first.id }
+            if position == nil, let first = posts.first { position = first.feedKey }
+            // Waiting on the spinner when new posts arrive: show the first of them.
+            if position == Self.endID, posts.count > old.count { position = posts[old.count].feedKey }
             focusCurrent()
         }
         .onChange(of: position) { _, _ in
             voice.stop()
+            if position == Self.endID {
+                leaveCurrent()
+                playback.pauseAll()
+                Task { await model.loadMore() }
+                return
+            }
             focusCurrent()
             if !isFixed, let i = currentIndex, i >= posts.count - 5 {
                 Task { await model.loadMore() }
@@ -125,9 +144,9 @@ struct GeneratedFeedView: View {
         .animation(.easeOut(duration: 0.2), value: voice.errorMessage)
         .onAppear {
             playback.configure(posts: posts, muted: muted)
-            playback.onLoop = { id in
-                guard let post = posts.first(where: { $0.id == id }) else { return }
-                model.track(post, EngagementEvent(postID: id, type: .complete, durationMs: playback.durationMs(of: id)))
+            playback.onLoop = { key in
+                guard let post = posts.first(where: { $0.feedKey == key }) else { return }
+                model.track(post, EngagementEvent(postID: post.id, type: .complete, durationMs: playback.durationMs(of: key)))
             }
             focusCurrent()
         }
@@ -164,7 +183,7 @@ struct GeneratedFeedView: View {
     private func focusCurrent() {
         guard isActive, let index = currentIndex else { return }
         let post = posts[index]
-        guard playback.currentID != post.id || playback.watchStart == nil else { return }
+        guard playback.currentID != post.feedKey || playback.watchStart == nil else { return }
         // Move the "on screen" marker first, so learning from the post just left re-ranks only
         // what comes after the one now showing.
         if !isFixed { model.currentIndex = index }
@@ -184,9 +203,9 @@ struct GeneratedFeedView: View {
     /// Records how long the post on screen was watched, against its length: leaving within
     /// 3 seconds tells the feed this look isn't for them.
     private func leaveCurrent() {
-        if let id = playback.currentID, let start = playback.watchStart, let post = posts.first(where: { $0.id == id }) {
+        if let key = playback.currentID, let start = playback.watchStart, let post = posts.first(where: { $0.feedKey == key }) {
             let watched = Int(Date().timeIntervalSince(start) * 1000)
-            model.track(post, EngagementEvent(postID: id, type: .watch, valueMs: watched, durationMs: playback.durationMs(of: id)))
+            model.track(post, EngagementEvent(postID: post.id, type: .watch, valueMs: watched, durationMs: playback.durationMs(of: key)))
         }
         playback.watchStart = nil
         playback.stillTimer?.cancel()
@@ -196,8 +215,8 @@ struct GeneratedFeedView: View {
     /// "Not interested": a strong signal, then straight on to the next post.
     private func notInterested(in post: Post) {
         model.track(post, EngagementEvent(postID: post.id, type: .notInterested))
-        if let i = posts.firstIndex(where: { $0.id == post.id }), i + 1 < posts.count {
-            withAnimation(.easeInOut(duration: 0.3)) { position = posts[i + 1].id }
+        if let i = posts.firstIndex(where: { $0.feedKey == post.feedKey }) {
+            withAnimation(.easeInOut(duration: 0.3)) { position = i + 1 < posts.count ? posts[i + 1].feedKey : Self.endID }
         }
     }
 
@@ -455,20 +474,20 @@ final class PostPlayback {
     func focus(on index: Int, autoplay: Bool = true) {
         guard posts.indices.contains(index) else { return }
         let keep = Set(PreloadWindow.indices(around: index, count: posts.count, radius: 1).compactMap { i -> String? in
-            posts[i].videoURL == nil ? nil : posts[i].id
+            posts[i].videoURL == nil ? nil : posts[i].feedKey
         })
         for (id, slot) in slots where !keep.contains(id) {
             slot.teardown()
             slots[id] = nil
         }
-        for post in posts where keep.contains(post.id) && slots[post.id] == nil {
+        for post in posts where keep.contains(post.feedKey) && slots[post.feedKey] == nil {
             guard let url = post.videoURL else { continue }
             let slot = PlayerSlot(video: FeedVideo(url: url), muted: muted)
-            let id = post.id
+            let id = post.feedKey
             slot.onLoop = { [weak self] in self?.onLoop?(id) }
             slots[id] = slot
         }
-        currentID = posts[index].id
+        currentID = posts[index].feedKey
         isPaused = !autoplay // with autoplay off, videos wait for a tap
         watchStart = Date()
         for (id, slot) in slots {

@@ -9,7 +9,7 @@
 import { speak } from "./ai.ts";
 import { insert, MEDIA_BUCKET, patch, publicURL, removeObjects, rest, rpc, settings, sha256, upload, UPLOAD_BUCKET } from "./db.ts";
 import { tick } from "./generate.ts";
-import { type Candidate, coEngagement, type Engagement, learn, type Popularity, publicTraits, rank, type Signal, type Traits } from "./recommend.ts";
+import { type Candidate, coEngagement, type Engagement, learn, type Popularity, publicTraits, rank, REPEAT_GAP, type Signal, type Traits } from "./recommend.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_TYPES = new Set(["view", "watch", "complete", "like", "unlike", "share", "not_interested"]);
@@ -90,7 +90,9 @@ async function feed(url: URL): Promise<Response> {
  * next few instantly after every swipe.
  */
 async function personalFeed(device: string, limit: number, excludeParam: string): Promise<Response> {
-  const exclude = new Set(excludeParam.split(",").filter((id) => UUID.test(id)).slice(0, 150));
+  // What's already on the phone, oldest first.
+  const shown = excludeParam.split(",").filter((id) => UUID.test(id)).slice(-150);
+  const exclude = new Set(shown);
   type Row = PostRow & { recipe: Traits | null };
   type History = { type: string; value_ms: number | null; duration_ms: number | null; post_id: string; created_at: string; delicious_posts: { recipe: Traits | null } | null };
   const [posts, history, stats, engagement]: [Row[], History[], (Popularity & { post_id: string })[], Engagement[]] = await Promise.all([
@@ -109,15 +111,25 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
   const co = coEngagement(engagement, mine);
   // Feedback fatigue: look-alikes of "not interested" posts are held back, fading over two weeks.
   const dismissed = history.filter((h) => h.type === "not_interested").map((h) => ({ recipe: h.delicious_posts?.recipe ?? null, at: h.created_at }));
-  const candidates = posts.filter((p) => !exclude.has(p.id)).map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
+  // The feed never ends: once nothing new is left, earlier posts come round again, best taste
+  // match first, from the half seen longest ago (so it cycles through everything instead of
+  // looping the same favourites) and never the last few on screen.
+  let pool = posts.filter((p) => !exclude.has(p.id));
+  if (pool.length < limit) {
+    const recent = new Set(shown.slice(-Math.max(REPEAT_GAP, Math.floor(posts.length / 2))));
+    const older = posts.filter((p) => !recent.has(p.id));
+    const lastFew = new Set(shown.slice(-REPEAT_GAP));
+    pool = older.length ? older : posts.filter((p) => !lastFew.has(p.id));
+  }
+  const candidates = pool.map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
   const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent, co, dismissed }).slice(0, limit);
   const items = page.map((p) => ({
     ...publicPost(p, popularity.get(p.id) as Stats | undefined),
     traits: publicTraits(p.recipe),
     score: Math.round(p.score * 1000) / 1000,
   }));
-  // next_before is just a "there is more" marker here; the apps send what they already have as exclude.
-  return json({ posts: items, next_before: page.length === limit ? "more" : null });
+  // next_before is just a "there is more" marker: always, unless there are no posts at all yet.
+  return json({ posts: items, next_before: page.length ? "more" : null });
 }
 
 /** Net positive engagement per device and post (last 60 days), read in pages of 1000. */

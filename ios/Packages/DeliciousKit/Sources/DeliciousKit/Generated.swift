@@ -16,6 +16,11 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
     public var traits: [String: String]?
     /// The server's score for this viewer.
     public var score: Double?
+    /// How many times the feed has come round to this post before (0 the first time).
+    public var round: Int = 0
+
+    /// This post's place in the feed: its id, or id#n when the feed has come round to it again.
+    public var feedKey: String { round == 0 ? id : "\(id)#\(round)" }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, caption, likes, traits, score
@@ -124,6 +129,24 @@ public struct EventBatcher: Sendable {
 }
 
 public enum PostList {
+    /// A post seen within this many swipes isn't shown again yet.
+    public static let repeatGap = 8
+
+    /// The feed never ends: new posts are added, and once everything has been seen the server
+    /// sends earlier ones again. A repeat is skipped if it was shown within the last `gap` posts,
+    /// and gets the next `round`, so it is a separate page (same rules as the web app).
+    public static func extending(_ list: [Post], with page: [Post], gap: Int = repeatGap) -> [Post] {
+        var out = list
+        for p in page where p.isPlayable {
+            let earlier = out.indices.filter { out[$0].id == p.id }
+            if let last = earlier.last, last >= out.count - gap { continue }
+            var copy = p
+            copy.round = earlier.count
+            out.append(copy)
+        }
+        return out
+    }
+
     /// Adds a page to the end of the list, skipping posts already in it.
     public static func appending(_ page: [Post], to list: [Post]) -> [Post] {
         var seen = Set(list.map(\.id))

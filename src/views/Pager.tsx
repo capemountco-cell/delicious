@@ -10,8 +10,10 @@ export function Pager<T>(props: {
   onNearEnd?: () => void;
   /** Lets the parent move to the next or previous page (e.g. after "Not interested"). */
   goRef?: MutableRefObject<((step: number) => void) | null>;
+  /** A last page after the items (a loading spinner while more are on the way). */
+  footer?: ReactNode;
 }) {
-  const { items, keyOf, render, start = 0, onIndex, onNearEnd, goRef } = props;
+  const { items, keyOf, render, start = 0, onIndex, onNearEnd, goRef, footer } = props;
   const ref = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(start);
   const onIndexRef = useRef(onIndex);
@@ -40,7 +42,7 @@ export function Pager<T>(props: {
       },
       { root: el, threshold: 0.6 },
     );
-    el.querySelectorAll<HTMLElement>(":scope > .page").forEach((p) => io.observe(p));
+    el.querySelectorAll<HTMLElement>(":scope > .page[data-index]").forEach((p) => io.observe(p));
     return () => io.disconnect();
   }, [items.length]);
 
@@ -75,6 +77,7 @@ export function Pager<T>(props: {
           {Math.abs(i - index) <= 2 ? render(item, i === index, i) : null}
         </section>
       ))}
+      {footer && <section className="page">{footer}</section>}
     </div>
   );
 }
