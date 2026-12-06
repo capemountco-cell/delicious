@@ -22,9 +22,14 @@ type Post = {
   video_attempts: number;
   attempts: number;
   updated_at: string;
+  error?: string | null;
 };
 
 const MAX_VIDEO_ATTEMPTS = 4;
+/** Every post should become a video: when this many images are waiting for one, no new images are made. */
+export const MAX_WAITING_FOR_VIDEO = 3;
+/** Out of xAI credits: a billing problem, not the post's fault, so it never uses up the post's tries. */
+export const isBillingError = (e: unknown) => /credit|spending limit/i.test(String(e));
 
 export async function tick(): Promise<Record<string, unknown>> {
   const log: Record<string, unknown> = {};
@@ -50,6 +55,9 @@ async function topUp(dailyCap: number): Promise<string | null> {
   since.setUTCHours(0, 0, 0, 0);
   const today: { id: string }[] = await rest(`delicious_posts?created_at=gte.${since.toISOString()}&select=id`);
   if (today.length >= dailyCap) return null;
+  // Don't pay for images that can't be animated yet (e.g. xAI is out of credits): wait for videos to catch up.
+  const waiting: { id: string }[] = await rest(`delicious_posts?status=eq.imaged&video_attempts=lt.${MAX_VIDEO_ATTEMPTS}&select=id&limit=${MAX_WAITING_FOR_VIDEO}`);
+  if (waiting.length >= MAX_WAITING_FOR_VIDEO) return null;
   // Everyone's engagement steers what gets made next: new recipes lean toward traits people liked,
   // watched through or asked to hear in the last two weeks (and away from quick skips).
   const twoWeeks = new Date(Date.now() - 14 * 86_400_000).toISOString();
@@ -124,8 +132,10 @@ async function makeOneImage(imageModel: string, textModel: string): Promise<stri
 async function startVideos(model: string): Promise<number> {
   // Back off between attempts (credits, rate limits): 10 min × attempts.
   const posts: Post[] = await rest(
-    `delicious_posts?status=eq.imaged&video_attempts=lt.${MAX_VIDEO_ATTEMPTS}&order=ready_at.desc&limit=4&select=id,image_path,motion_prompt,video_attempts,updated_at,recipe`,
+    `delicious_posts?status=eq.imaged&video_attempts=lt.${MAX_VIDEO_ATTEMPTS}&order=ready_at.desc&limit=4&select=id,image_path,motion_prompt,video_attempts,updated_at,recipe,error`,
   );
+  // Out of credits recently: check again every 10 minutes, not every tick.
+  if (posts.some((p) => isBillingError(p.error) && Date.now() - Date.parse(p.updated_at) < 10 * 60_000)) return 0;
   let started = 0;
   for (const p of posts) {
     if (started >= 2) break;
@@ -138,9 +148,10 @@ async function startVideos(model: string): Promise<number> {
       await patch("delicious_posts", `id=eq.${p.id}&status=eq.imaged`, { status: "animating", xai_request_id: id, error: null });
       started++;
     } catch (e) {
-      await patch("delicious_posts", `id=eq.${p.id}`, { video_attempts: p.video_attempts + 1, error: String(e).slice(0, 500) });
-      // Out of credits or similar: no point trying the rest this tick.
-      if (/credit|spending limit|permission/i.test(String(e))) break;
+      // A billing error keeps the post's tries (it animates as soon as credits are back); other errors use one.
+      const billing = isBillingError(e);
+      await patch("delicious_posts", `id=eq.${p.id}`, { video_attempts: p.video_attempts + (billing ? 0 : 1), error: String(e).slice(0, 500) });
+      if (billing || /permission/i.test(String(e))) break; // no point trying the rest this tick
     }
   }
   return started;
