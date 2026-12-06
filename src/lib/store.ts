@@ -7,6 +7,7 @@ const KEYS = {
   device: "delicious.deviceId",
   liked: "delicious.liked",
   admin: "delicious.adminToken",
+  homeScreen: "delicious.homeScreenDismissed",
 } as const;
 
 function read<T>(key: string, fallback: T): T {
@@ -48,6 +49,9 @@ export const soundOn = () => read<boolean>(KEYS.sound, false);
 
 /** Videos play by themselves unless switched off in Settings (then tap to play). */
 export const useAutoplay = () => useStored<boolean>(KEYS.autoplay, true);
+
+/** Closing the "Add to your Home Screen" banner hides it for good on this device. */
+export const useHomeScreenDismissed = () => useStored<boolean>(KEYS.homeScreen, false);
 
 export function deviceId(): string {
   let id = read<string | null>(KEYS.device, null);

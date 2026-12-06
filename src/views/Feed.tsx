@@ -5,6 +5,7 @@ import { compact } from "../lib/links.ts";
 import { deviceId, useAutoplay, useLiked, useSoundOn } from "../lib/store.ts";
 import { onTaste, recentTraits, session, track } from "../lib/taste.ts";
 import { Heart, Play, Share, Stop, Voice } from "../icons.tsx";
+import { HomeScreenBanner } from "./HomeScreenBanner.tsx";
 import { Pager } from "./Pager.tsx";
 
 /** Re-orders the posts after the one on screen with what this session has shown so far. */
@@ -23,6 +24,7 @@ export default function FeedView({ active }: { active: boolean }) {
   const have = useRef<string[]>([]);
   const index = useRef(0);
   const go = useRef<((step: number) => void) | null>(null);
+  const [swipes, setSwipes] = useState(0);
 
   const more = useCallback(async () => {
     if (loading.current) return;
@@ -60,6 +62,7 @@ export default function FeedView({ active }: { active: boolean }) {
   const onIndex = useCallback(
     (i: number) => {
       index.current = i;
+      setSwipes((n) => Math.max(n, i));
       if (posts.length - i <= 5 && next !== null) more();
     },
     [posts.length, next, more],
@@ -95,6 +98,7 @@ export default function FeedView({ active }: { active: boolean }) {
         goRef={go}
         render={(p, isCurrent) => <PostPage post={p} active={active && isCurrent} onNotInterested={() => go.current?.(1)} />}
       />
+      {active && swipes >= 3 && <HomeScreenBanner />}
     </>
   );
 }
