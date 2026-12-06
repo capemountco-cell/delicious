@@ -28,7 +28,7 @@ final class GeneratedModel {
         self.liked = Set(defaults.stringArray(forKey: Self.likedKey) ?? [])
     }
 
-    static func defaultAPI() -> GeneratedAPI? {
+    nonisolated static func defaultAPI() -> GeneratedAPI? {
         guard let raw = Bundle.main.infoDictionary?["DLAppEndpoint"] as? String,
               let url = URL(string: raw), url.host != nil else { return nil }
         return GeneratedAPI(base: url, http: URLSessionHTTPClient(timeout: 30))
