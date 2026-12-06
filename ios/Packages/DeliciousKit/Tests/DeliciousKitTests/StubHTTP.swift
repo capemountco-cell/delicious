@@ -15,6 +15,7 @@ final class StubHTTP: HTTPClient, @unchecked Sendable {
     private var failures: Set<String> = []
     private(set) var requested: [URL] = []
     private(set) var headersSeen: [String: [String: String]] = [:]
+    private(set) var posted: [(url: URL, body: Data)] = []
 
     func on(_ url: String, _ body: String, status: Int = 200, contentType: String? = "text/html", finalURL: String? = nil) {
         lock.lock(); defer { lock.unlock() }
@@ -38,4 +39,19 @@ final class StubHTTP: HTTPClient, @unchecked Sendable {
         }
         return HTTPResult(data: reply.body, status: reply.status, contentType: reply.contentType, finalURL: reply.finalURL ?? url)
     }
+
+    func post(_ url: URL, body: Data, headers: [String: String]) async throws -> HTTPResult {
+        let (reply, failing) = lock.withLock { () -> (Reply?, Bool) in
+            posted.append((url, body))
+            headersSeen[url.absoluteString] = headers
+            return (replies[url.absoluteString], failures.contains(url.absoluteString))
+        }
+        if failing { throw URLError(.notConnectedToInternet) }
+        guard let reply else {
+            return HTTPResult(data: Data("{\"error\":\"Not found\"}".utf8), status: 404, contentType: "application/json", finalURL: url)
+        }
+        return HTTPResult(data: reply.body, status: reply.status, contentType: reply.contentType, finalURL: reply.finalURL ?? url)
+    }
+
+    var postedBodies: [Data] { lock.withLock { posted.map(\.body) } }
 }

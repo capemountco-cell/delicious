@@ -77,3 +77,37 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(playback.slots.isEmpty)
     }
 }
+
+@MainActor
+final class GeneratedModelTests: XCTestCase {
+    private func defaults() -> UserDefaults { UserDefaults(suiteName: "tests-\(UUID().uuidString)")! }
+
+    func testLikesPersistAcrossLaunches() {
+        let d = defaults()
+        let post = Post(id: "p1", imageURL: URL(string: "https://cdn.example.com/p1.png"))
+        let model = GeneratedModel(api: nil, defaults: d)
+        XCTAssertFalse(model.isLiked(post))
+        model.setLiked(true, for: post)
+        XCTAssertTrue(model.isLiked(post))
+        XCTAssertTrue(GeneratedModel(api: nil, defaults: d).isLiked(post), "likes are kept on this iPhone")
+        model.setLiked(false, for: post)
+        XCTAssertFalse(GeneratedModel(api: nil, defaults: d).isLiked(post))
+    }
+
+    func testDeviceIDIsStable() {
+        let d = defaults()
+        let a = GeneratedModel(api: nil, defaults: d).deviceID
+        XCTAssertTrue(a.hasPrefix("ios-"))
+        XCTAssertEqual(GeneratedModel(api: nil, defaults: d).deviceID, a)
+    }
+
+    func testWithoutServerNothingLoadsOrCrashes() async {
+        let model = GeneratedModel(api: nil, defaults: defaults())
+        await model.loadMore()
+        XCTAssertTrue(model.posts.isEmpty)
+        model.record(EngagementEvent(postID: "p", type: .view))
+        model.flush()
+        model.clearLikes()
+        XCTAssertTrue(model.liked.isEmpty)
+    }
+}

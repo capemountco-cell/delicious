@@ -1,0 +1,213 @@
+import Foundation
+
+// The auto-generated feed: original anime characters made on the server (image first, then video).
+
+/// One post in the generated feed. A post shows its image until its video is ready.
+public struct Post: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var kind: String
+    public var videoURL: URL?
+    public var imageURL: URL?
+    public var caption: String?
+    public var hasVoice: Bool
+    public var likes: Int
+    public var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, caption, likes
+        case videoURL = "video_url"
+        case imageURL = "image_url"
+        case hasVoice = "has_voice"
+        case createdAt = "created_at"
+    }
+
+    public init(id: String, kind: String = "image", videoURL: URL? = nil, imageURL: URL? = nil, caption: String? = nil, hasVoice: Bool = false, likes: Int = 0, createdAt: String = "") {
+        self.id = id
+        self.kind = kind
+        self.videoURL = videoURL
+        self.imageURL = imageURL
+        self.caption = caption
+        self.hasVoice = hasVoice
+        self.likes = likes
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "image"
+        videoURL = try c.decodeIfPresent(String.self, forKey: .videoURL).flatMap { URL(string: $0) }
+        imageURL = try c.decodeIfPresent(String.self, forKey: .imageURL).flatMap { URL(string: $0) }
+        caption = try c.decodeIfPresent(String.self, forKey: .caption)
+        hasVoice = try c.decodeIfPresent(Bool.self, forKey: .hasVoice) ?? false
+        likes = max(0, try c.decodeIfPresent(Int.self, forKey: .likes) ?? 0)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    /// Videos play, images get a slow drift; a post with neither is skipped.
+    public var isPlayable: Bool { videoURL != nil || imageURL != nil }
+}
+
+public struct PostPage: Decodable, Sendable {
+    public var posts: [Post]
+    public var nextBefore: String?
+
+    enum CodingKeys: String, CodingKey {
+        case posts
+        case nextBefore = "next_before"
+    }
+}
+
+/// Engagement sent to the server, so the admin page can show what people watch.
+public struct EngagementEvent: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case view, watch, complete, like, unlike, share
+    }
+
+    public var postID: String
+    public var type: Kind
+    public var valueMs: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case postID = "post_id"
+        case type
+        case valueMs = "value_ms"
+    }
+
+    public init(postID: String, type: Kind, valueMs: Int? = nil) {
+        self.postID = postID
+        self.type = type
+        self.valueMs = valueMs
+    }
+}
+
+/// Collects events and hands them out in batches the server accepts (at most 50).
+public struct EventBatcher: Sendable {
+    public let maxBatch: Int
+    public private(set) var pending: [EngagementEvent] = []
+
+    public init(maxBatch: Int = 50) {
+        self.maxBatch = maxBatch
+    }
+
+    /// Adds an event. Watch times under 0.3 s (a flick past a post) are dropped.
+    public mutating func add(_ event: EngagementEvent) {
+        if event.type == .watch, (event.valueMs ?? 0) < 300 { return }
+        pending.append(event)
+    }
+
+    public var isFull: Bool { pending.count >= maxBatch }
+
+    /// Removes and returns everything pending, split into batches.
+    public mutating func drain() -> [[EngagementEvent]] {
+        var batches: [[EngagementEvent]] = []
+        while !pending.isEmpty {
+            let n = min(maxBatch, pending.count)
+            batches.append(Array(pending.prefix(n)))
+            pending.removeFirst(n)
+        }
+        return batches
+    }
+}
+
+public enum PostList {
+    /// Adds a page to the end of the list, skipping posts already in it.
+    public static func appending(_ page: [Post], to list: [Post]) -> [Post] {
+        var seen = Set(list.map(\.id))
+        var out = list
+        for p in page where p.isPlayable && !seen.contains(p.id) {
+            seen.insert(p.id)
+            out.append(p)
+        }
+        return out
+    }
+}
+
+public enum GeneratedError: LocalizedError, Equatable {
+    case server(String)
+    case http(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .server(let message): return message
+        case .http(let status): return "The feed isn't available right now (\(status))."
+        }
+    }
+}
+
+/// Client for the delicious-app server function.
+public struct GeneratedAPI: Sendable {
+    public let base: URL
+    public let http: HTTPClient
+    public let platform = "ios"
+
+    public init(base: URL, http: HTTPClient) {
+        self.base = base
+        self.http = http
+    }
+
+    private struct ErrorBody: Decodable { var error: String? }
+
+    private func check(_ r: HTTPResult) throws {
+        guard (200..<300).contains(r.status) else {
+            if let message = (try? JSONDecoder().decode(ErrorBody.self, from: r.data))?.error, !message.isEmpty {
+                throw GeneratedError.server(message)
+            }
+            throw GeneratedError.http(r.status)
+        }
+    }
+
+    public func feedURL(before: String?, limit: Int = 10) -> URL {
+        var comps = URLComponents(url: base.appendingPathComponent("feed"), resolvingAgainstBaseURL: false)!
+        var items = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before { items.append(URLQueryItem(name: "before", value: before)) }
+        comps.queryItems = items
+        return comps.url!
+    }
+
+    public func feed(before: String? = nil) async throws -> PostPage {
+        let r = try await http.get(feedURL(before: before), headers: ["Accept": "application/json"])
+        try check(r)
+        return try JSONDecoder().decode(PostPage.self, from: r.data)
+    }
+
+    public func send(_ events: [EngagementEvent], deviceID: String) async throws {
+        struct Body: Encodable {
+            var device_id: String
+            var platform: String
+            var events: [EngagementEvent]
+        }
+        let data = try JSONEncoder().encode(Body(device_id: deviceID, platform: platform, events: events))
+        let r = try await http.post(base.appendingPathComponent("events"), body: data, headers: ["Content-Type": "application/json"])
+        try check(r)
+    }
+
+    public struct Voice: Decodable, Sendable {
+        public var url: URL
+        public var text: String?
+    }
+
+    /// The post's spoken line. Made on the server the first time anyone asks, then cached.
+    public func voice(postID: String, deviceID: String) async throws -> Voice {
+        let body = try JSONSerialization.data(withJSONObject: ["post_id": postID, "device_id": deviceID, "platform": platform])
+        let r = try await http.post(base.appendingPathComponent("audio"), body: body, headers: ["Content-Type": "application/json"])
+        try check(r)
+        return try JSONDecoder().decode(Voice.self, from: r.data)
+    }
+}
+
+/// Compact counts for the like button: 999, 1.2K, 25K, 2M.
+public enum CountFormat {
+    public static func compact(_ n: Int) -> String {
+        if n < 1000 { return String(max(0, n)) }
+        if n < 1_000_000 {
+            let v = Double(n) / 1000
+            return n < 10_000 ? trim(String(format: "%.1f", v)) + "K" : String(Int(v.rounded(.down))) + "K"
+        }
+        return trim(String(format: "%.1f", Double(n) / 1_000_000)) + "M"
+    }
+
+    private static func trim(_ s: String) -> String {
+        s.hasSuffix(".0") ? String(s.dropLast(2)) : s
+    }
+}

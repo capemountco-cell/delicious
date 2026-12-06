@@ -18,6 +18,8 @@ settings:
     # which is public by design; all secrets stay on the server.
     DELICIOUS_API_ENDPOINT: "https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/delicious-api"
     DELICIOUS_API_KEY: "sb_publishable_2DraoIRP7pOVEWa6syJeFQ_iA6qyw5M"
+    # Generated feed, engagement and voice (OpenAI, xAI and ElevenLabs keys stay on the server).
+    DELICIOUS_APP_ENDPOINT: "https://qxicmbqqyedtggaowvrr.supabase.co/functions/v1/delicious-app"
 
 targets:
   Delicious:
@@ -66,6 +68,7 @@ targets:
           NSAllowsArbitraryLoadsForMedia: true
         DLAPIEndpoint: $(DELICIOUS_API_ENDPOINT)
         DLAPIKey: $(DELICIOUS_API_KEY)
+        DLAppEndpoint: $(DELICIOUS_APP_ENDPOINT)
 
   DeliciousTests:
     type: bundle.unit-test

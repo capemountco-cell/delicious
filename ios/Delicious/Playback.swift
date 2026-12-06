@@ -13,6 +13,8 @@ final class PlayerSlot {
     private(set) var failed = false
     /// Natural size of the video, once known. Used to fill the screen with vertical videos.
     private(set) var videoSize: CGSize = .zero
+    /// Called each time the video reaches its end and starts again.
+    @ObservationIgnored var onLoop: (() -> Void)?
 
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -31,9 +33,10 @@ final class PlayerSlot {
         player.preventsDisplaySleepDuringVideoPlayback = true
         self.player = player
 
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak player] _ in
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak player] _ in
             player?.seek(to: .zero)
             player?.play()
+            MainActor.assumeIsolated { self?.onLoop?() }
         }
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let failed = item.status == .failed

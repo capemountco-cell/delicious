@@ -1,0 +1,506 @@
+import AVFoundation
+import DeliciousKit
+import SwiftUI
+import UIKit
+
+/// The main screen: the auto-generated feed, full screen, swipe up and down.
+/// Videos autoplay and loop; sound and the voice button exist only when Sound is on in Settings.
+struct GeneratedFeedView: View {
+    let isActive: Bool
+
+    @Environment(GeneratedModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
+
+    @State private var position: String?
+    @State private var playback = PostPlayback()
+    @State private var voice = VoicePlayer()
+
+    private var currentIndex: Int? {
+        guard let position else { return model.posts.isEmpty ? nil : 0 }
+        return model.posts.firstIndex(where: { $0.id == position })
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.ignoresSafeArea()
+
+            if model.posts.isEmpty {
+                emptyState
+            } else {
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(model.posts) { post in
+                            PostPageView(
+                                post: post,
+                                slot: playback.slots[post.id],
+                                isCurrent: isActive && playback.currentID == post.id,
+                                isPaused: playback.isPaused,
+                                soundOn: soundOn,
+                                voice: voice,
+                                onTogglePause: { playback.togglePause() }
+                            )
+                            .containerRelativeFrame([.horizontal, .vertical])
+                            .id(post.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $position)
+                .scrollIndicators(.hidden)
+                .ignoresSafeArea()
+
+                Text("Delicious")
+                    .font(.system(size: 17, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 8)
+                    .padding(.top, 8)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        .task {
+            if model.posts.isEmpty { await model.loadMore() }
+        }
+        .onChange(of: model.posts) { _, posts in
+            playback.configure(posts: posts, muted: muted)
+            if position == nil, let first = posts.first { position = first.id }
+            focusCurrent()
+        }
+        .onChange(of: position) { _, _ in
+            voice.stop()
+            focusCurrent()
+            if let i = currentIndex, i >= model.posts.count - 3 {
+                Task { await model.loadMore() }
+            }
+        }
+        .onChange(of: isActive) { _, active in
+            if active { focusCurrent() } else { leaveCurrent(); playback.pauseAll(); voice.stop() }
+        }
+        .onChange(of: soundOn) { _, on in
+            if !on { voice.stop() }
+            playback.setMuted(muted)
+        }
+        .onChange(of: voice.isPlaying) { _, _ in playback.setMuted(muted) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, isActive {
+                playback.resume()
+            } else if phase != .active {
+                leaveCurrent()
+                playback.pauseAll()
+                voice.stop()
+                model.flush()
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let message = voice.errorMessage {
+                Text(message)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 44)
+                    .background(Capsule().fill(.ultraThinMaterial))
+                    .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                    .padding(.bottom, 110)
+                    .transition(.opacity)
+                    .task {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        voice.errorMessage = nil
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: voice.errorMessage)
+        .onAppear {
+            playback.configure(posts: model.posts, muted: muted)
+            playback.onLoop = { id in model.record(EngagementEvent(postID: id, type: .complete)) }
+            focusCurrent()
+        }
+    }
+
+    private var muted: Bool { Settings.isMuted(soundOn: soundOn) || voice.isPlaying }
+
+    private func focusCurrent() {
+        guard isActive, let index = currentIndex else { return }
+        let post = model.posts[index]
+        guard playback.currentID != post.id || playback.watchStart == nil else { return }
+        leaveCurrent()
+        playback.focus(on: index)
+        model.record(EngagementEvent(postID: post.id, type: .view))
+        if post.videoURL == nil {
+            // Stills count as watched through after six seconds on screen.
+            let id = post.id
+            playback.stillTimer = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                guard !Task.isCancelled else { return }
+                model.record(EngagementEvent(postID: id, type: .complete))
+            }
+        }
+    }
+
+    /// Records how long the post on screen was watched.
+    private func leaveCurrent() {
+        if let id = playback.currentID, let start = playback.watchStart {
+            model.record(EngagementEvent(postID: id, type: .watch, valueMs: Int(Date().timeIntervalSince(start) * 1000)))
+        }
+        playback.watchStart = nil
+        playback.stillTimer?.cancel()
+        playback.stillTimer = nil
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            if let error = model.errorMessage {
+                Text(error)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Try again") { Task { await model.reload() } }
+                    .buttonStyle(PrimaryPillStyle(height: 50))
+                    .frame(maxWidth: 220)
+            } else if model.reachedEnd {
+                Text("Delicious").eyebrow()
+                Text("The first posts are being made. Check back in a few minutes.")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Refresh") { Task { await model.reload() } }
+                    .buttonStyle(PrimaryPillStyle(height: 50))
+                    .frame(maxWidth: 220)
+            } else {
+                ProgressView().controlSize(.large).tint(.white)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - One post
+
+private struct PostPageView: View {
+    let post: Post
+    let slot: PlayerSlot?
+    let isCurrent: Bool
+    let isPaused: Bool
+    let soundOn: Bool
+    let voice: VoicePlayer
+    let onTogglePause: () -> Void
+
+    @Environment(GeneratedModel.self) private var model
+    @State private var hearts: [HeartBurst] = []
+    @State private var drift = false
+    @State private var shareItem: URL?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+
+                still
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+
+                if let slot {
+                    PlayerLayerView(player: slot.player, fill: true)
+                        .opacity(slot.isReady ? 1 : 0)
+                        .animation(.easeOut(duration: 0.25), value: slot.isReady)
+                }
+
+                LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.18))
+                    .allowsHitTesting(false)
+                LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .init(x: 0.5, y: 0.58), endPoint: .bottom)
+                    .allowsHitTesting(false)
+
+                if isCurrent && isPaused {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 76, height: 76)
+                        .background(Circle().fill(.ultraThinMaterial))
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+
+                ForEach(hearts) { heart in
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 96))
+                        .foregroundStyle(Theme.like)
+                        .shadow(color: .black.opacity(0.35), radius: 16, y: 4)
+                        .position(heart.point)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
+
+                overlay
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { location in doubleTap(at: location) }
+            .onTapGesture { onTogglePause() }
+        }
+        .onAppear { drift = true }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(post.caption ?? "Post")
+    }
+
+    @ViewBuilder
+    private var still: some View {
+        if let url = post.imageURL {
+            AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.25))) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                        // A slow drift keeps stills alive until their video is ready.
+                        .scaleEffect(post.videoURL == nil && drift && !(isCurrent && isPaused) ? 1.1 : 1.02)
+                        .animation(post.videoURL == nil ? .easeInOut(duration: 14).repeatForever(autoreverses: true) : nil, value: drift)
+                } else {
+                    Theme.card
+                }
+            }
+        } else {
+            Theme.card
+        }
+    }
+
+    private var overlay: some View {
+        let liked = model.isLiked(post)
+        return ZStack(alignment: .bottom) {
+            Color.clear
+
+            VStack(alignment: .leading, spacing: 10) {
+                if isCurrent, voice.isPlaying, let text = voice.text {
+                    Text(text)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial))
+                        .transition(.opacity)
+                }
+                if let caption = post.caption {
+                    Text(caption)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.7), radius: 8)
+                        .lineLimit(3)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 18)
+            .padding(.trailing, 88)
+            .padding(.bottom, 104)
+
+            VStack(spacing: 18) {
+                railButton(systemImage: liked ? "heart.fill" : "heart", label: CountFormat.compact(post.likes + (liked ? 1 : 0)), tint: liked ? Theme.like : .white, accessibility: liked ? "Unlike" : "Like") {
+                    withAnimation(.spring(duration: 0.3)) { model.setLiked(!liked, for: post) }
+                }
+                .sensoryFeedback(.impact(weight: .light), trigger: liked)
+
+                if let url = post.videoURL ?? post.imageURL {
+                    VStack(spacing: 4) {
+                        ShareLink(item: url, message: Text(post.caption ?? "")) {
+                            railIcon(systemImage: "square.and.arrow.up", tint: .white)
+                        }
+                        .simultaneousGesture(TapGesture().onEnded { model.record(EngagementEvent(postID: post.id, type: .share)) })
+                        .accessibilityLabel("Share")
+                        railLabel("Share").accessibilityHidden(true)
+                    }
+                }
+
+                // The voice button exists only when sound is switched on in Settings.
+                if soundOn && post.hasVoice {
+                    railButton(
+                        systemImage: voice.isPlaying && voice.postID == post.id ? "stop.fill" : "speaker.wave.2.fill",
+                        label: "Voice",
+                        tint: .white,
+                        loading: voice.isLoading && voice.postID == post.id,
+                        accessibility: voice.isPlaying ? "Stop voice" : "Play her voice"
+                    ) {
+                        voice.toggle(post: post, model: model)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.trailing, 12)
+            .padding(.bottom, 100)
+        }
+        .animation(.easeOut(duration: 0.2), value: voice.isPlaying)
+    }
+
+    private func railButton(systemImage: String, label: String, tint: Color, loading: Bool = false, accessibility: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                if loading {
+                    ProgressView().tint(.white)
+                        .frame(width: 52, height: 52)
+                        .background(Circle().fill(.ultraThinMaterial))
+                        .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                } else {
+                    railIcon(systemImage: systemImage, tint: tint)
+                }
+                railLabel(label)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibility)
+    }
+
+    private func railIcon(systemImage: String, tint: Color) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 52, height: 52)
+            .background(Circle().fill(.ultraThinMaterial))
+            .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+            .contentShape(Circle())
+    }
+
+    private func railLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 6)
+    }
+
+    private func doubleTap(at point: CGPoint) {
+        let burst = HeartBurst(point: point)
+        withAnimation(.spring(duration: 0.35)) { hearts.append(burst) }
+        model.setLiked(true, for: post)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            withAnimation(.easeOut(duration: 0.25)) { hearts.removeAll { $0.id == burst.id } }
+        }
+    }
+}
+
+private struct HeartBurst: Identifiable {
+    let id = UUID()
+    let point: CGPoint
+}
+
+// MARK: - Playback
+
+/// Players for the post on screen and its neighbours; one plays at a time. Image posts have no player.
+@MainActor
+@Observable
+final class PostPlayback {
+    private(set) var slots: [String: PlayerSlot] = [:]
+    private(set) var currentID: String?
+    private(set) var isPaused = false
+    @ObservationIgnored var watchStart: Date?
+    @ObservationIgnored var stillTimer: Task<Void, Never>?
+    @ObservationIgnored var onLoop: ((String) -> Void)?
+    @ObservationIgnored private var posts: [Post] = []
+    @ObservationIgnored private var muted = true
+
+    func configure(posts: [Post], muted: Bool) {
+        self.posts = posts
+        self.muted = muted
+    }
+
+    func focus(on index: Int) {
+        guard posts.indices.contains(index) else { return }
+        let keep = Set(PreloadWindow.indices(around: index, count: posts.count, radius: 1).compactMap { i -> String? in
+            posts[i].videoURL == nil ? nil : posts[i].id
+        })
+        for (id, slot) in slots where !keep.contains(id) {
+            slot.teardown()
+            slots[id] = nil
+        }
+        for post in posts where keep.contains(post.id) && slots[post.id] == nil {
+            guard let url = post.videoURL else { continue }
+            let slot = PlayerSlot(video: FeedVideo(url: url), muted: muted)
+            let id = post.id
+            slot.onLoop = { [weak self] in self?.onLoop?(id) }
+            slots[id] = slot
+        }
+        currentID = posts[index].id
+        isPaused = false
+        watchStart = Date()
+        for (id, slot) in slots {
+            if id == currentID { slot.play() } else { slot.rewindAndPause() }
+        }
+    }
+
+    func togglePause() {
+        isPaused.toggle()
+        guard let id = currentID, let slot = slots[id] else { return }
+        if isPaused { slot.pause() } else { slot.play() }
+    }
+
+    func setMuted(_ muted: Bool) {
+        self.muted = muted
+        for slot in slots.values { slot.player.isMuted = muted }
+    }
+
+    func pauseAll() {
+        for slot in slots.values { slot.pause() }
+    }
+
+    func resume() {
+        guard !isPaused, let id = currentID else { return }
+        slots[id]?.play()
+        if watchStart == nil { watchStart = Date() }
+    }
+}
+
+/// Plays a post's voice line (ElevenLabs, made on the server on first request).
+@MainActor
+@Observable
+final class VoicePlayer {
+    private(set) var postID: String?
+    private(set) var isLoading = false
+    private(set) var isPlaying = false
+    private(set) var text: String?
+    var errorMessage: String?
+
+    @ObservationIgnored private var player: AVPlayer?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    func toggle(post: Post, model: GeneratedModel) {
+        if postID == post.id, isPlaying || isLoading {
+            stop()
+            return
+        }
+        stop()
+        postID = post.id
+        isLoading = true
+        task = Task { [weak self] in
+            do {
+                let voice = try await model.voice(for: post)
+                guard let self, !Task.isCancelled, self.postID == post.id else { return }
+                let item = AVPlayerItem(url: voice.url)
+                let player = AVPlayer(playerItem: item)
+                self.endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.finish() }
+                }
+                self.player = player
+                self.text = voice.text
+                self.isLoading = false
+                self.isPlaying = true
+                player.play()
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.isLoading = false
+                self.errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        player?.pause()
+        finish()
+        postID = nil
+    }
+
+    private func finish() {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        player = nil
+        isPlaying = false
+        isLoading = false
+        text = nil
+    }
+}

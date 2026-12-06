@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    @Environment(GeneratedModel.self) private var generated
     @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
     @AppStorage(Settings.resumeKey) private var resume = Settings.resumeDefault
     @AppStorage(Settings.serverParsingKey) private var serverParsing = Settings.serverParsingDefault
@@ -27,7 +27,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Sound is off by default. Videos stay silent unless this switch is on. The player has no sound buttons, so nothing there can turn it on by accident.")
+                    Text("Sound is off by default. When it's on, videos play with sound and a voice button appears on each post in the feed. Nothing in the feed can turn sound on by accident.")
                 }
 
                 Section {
@@ -44,13 +44,27 @@ struct SettingsView: View {
                     Button(role: .destructive) {
                         confirmClear = true
                     } label: {
-                        Label("Delete all feeds", systemImage: "trash")
+                        Label("Delete saved links", systemImage: "trash")
                     }
                     .disabled(model.feeds.isEmpty)
+                    Button(role: .destructive) {
+                        generated.clearLikes()
+                    } label: {
+                        Label("Clear likes", systemImage: "heart.slash")
+                    }
+                    .disabled(generated.liked.isEmpty)
                 } header: {
-                    Text("Library")
+                    Text("Your data")
                 } footer: {
-                    Text(model.feeds.isEmpty ? "No saved feeds." : "\(model.feeds.count) saved \(model.feeds.count == 1 ? "feed" : "feeds"), \(model.feeds.reduce(0) { $0 + $1.videos.count }) videos.")
+                    Text(model.feeds.isEmpty ? "No saved links." : "\(model.feeds.count) saved \(model.feeds.count == 1 ? "link" : "links"), \(model.feeds.reduce(0) { $0 + $1.videos.count }) videos.")
+                }
+
+                Section {
+                    Label("Every character is an original, fictional adult, made fresh for each post.", systemImage: "sparkles")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.secondary)
+                } header: {
+                    Text("The feed")
                 }
 
                 Section {
@@ -64,15 +78,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-            }
-            .confirmationDialog("Delete all feeds?", isPresented: $confirmClear, titleVisibility: .visible) {
+XX, isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Delete all", role: .destructive) { model.removeAll() }
             } message: {
                 Text("This removes every saved link from this iPhone.")

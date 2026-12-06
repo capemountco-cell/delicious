@@ -9,6 +9,7 @@ enum Theme {
     static let secondary = Color.white.opacity(0.62)
     static let tertiary = Color.white.opacity(0.42)
     static let danger = Color(red: 1.0, green: 0.38, blue: 0.38)
+    static let like = Color(red: 1.0, green: 0.23, blue: 0.36)
 
     /// Smallest comfortable touch target.
     static let touch: CGFloat = 48

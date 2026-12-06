@@ -2,11 +2,10 @@ import DeliciousKit
 import SwiftUI
 import UIKit
 
-/// Paste a link, and it opens straight into the full-screen feed. Saved feeds below.
+/// Saved: paste a link, and it opens straight into a full-screen feed of its videos. Saved links below.
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @State private var text = ""
-    @State private var showSettings = false
     @FocusState private var fieldFocused: Bool
 
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
@@ -24,7 +23,7 @@ struct HomeView: View {
                     library
                 }
                 .padding(.horizontal, Theme.padding)
-                .padding(.bottom, 40)
+                .padding(.bottom, 110) // room for the tab bar
             }
             .scrollDismissesKeyboard(.interactively)
 
@@ -34,31 +33,20 @@ struct HomeView: View {
             FeedView(feed: feed)
                 .environment(model)
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .environment(model)
-                .presentationDragIndicator(.visible)
-        }
         .animation(.easeOut(duration: 0.2), value: model.isResolving)
     }
 
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Paste · Swipe · Loop").eyebrow()
-                Text("Delicious")
-                    .font(.system(size: 40, weight: .heavy, design: .default))
-                    .foregroundStyle(.white)
-            }
-            Spacer()
-            Button { showSettings = true } label: {
-                Image(systemName: "gearshape.fill")
-            }
-            .buttonStyle(GlassCircleStyle())
-            .accessibilityLabel("Settings")
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Delicious").eyebrow()
+            Text("Saved")
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
     }
 
@@ -141,7 +129,7 @@ struct HomeView: View {
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Your feeds").eyebrow()
+                    Text("Saved links").eyebrow()
                     Spacer()
                     Text("\(model.feeds.count)")
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())

@@ -20,6 +20,7 @@ public struct HTTPResult: Sendable {
 
 public protocol HTTPClient: Sendable {
     func get(_ url: URL, headers: [String: String]) async throws -> HTTPResult
+    func post(_ url: URL, body: Data, headers: [String: String]) async throws -> HTTPResult
 }
 
 public enum UserAgent {
@@ -42,6 +43,18 @@ public struct URLSessionHTTPClient: HTTPClient {
     public func get(_ url: URL, headers: [String: String]) async throws -> HTTPResult {
         var request = URLRequest(url: url)
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        return try await perform(request, url: url)
+    }
+
+    public func post(_ url: URL, body: Data, headers: [String: String]) async throws -> HTTPResult {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        return try await perform(request, url: url)
+    }
+
+    private func perform(_ request: URLRequest, url: URL) async throws -> HTTPResult {
         let (data, response) = try await session.data(for: request)
         let http = response as? HTTPURLResponse
         return HTTPResult(
