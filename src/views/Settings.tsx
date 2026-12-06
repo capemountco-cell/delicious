@@ -32,7 +32,6 @@ export default function SettingsView() {
       <h2 className="eyebrow">About</h2>
       <div className="glass">
         <div className="row"><div className="label"><b>Every post is original</b><small>Characters are fictional adults, made fresh for each post; no two are the same.</small></div></div>
-        <a className="row" href="#/admin" style={{ textDecoration: "none" }}><div className="label"><b>Admin</b><small>Uploads, engagement and feed settings.</small></div><span aria-hidden>›</span></a>
       </div>
     </div>
   );

@@ -107,8 +107,13 @@ async function admin<T>(path: string, init: RequestInit = {}): Promise<T> {
 const jsonInit = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 export const adminAPI = {
-  async login(password: string) {
-    const { token } = await call<{ token: string }>("/admin/login", jsonInit("POST", { password }));
+  status: () => call<{ setup_needed: boolean }>("/admin/status"),
+  async setup(password: string, pin: string) {
+    const { token } = await call<{ token: string }>("/admin/setup", jsonInit("POST", { password, pin }));
+    setAdminToken(token);
+  },
+  async login(password: string, pin: string) {
+    const { token } = await call<{ token: string }>("/admin/login", jsonInit("POST", { password, pin }));
     setAdminToken(token);
   },
   overview: (days: number) => admin<Overview>(`/overview?days=${days}`),

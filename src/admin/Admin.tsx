@@ -5,36 +5,64 @@ import { adminToken, setAdminToken } from "../lib/store.ts";
 import { Sparkle, Upload } from "../icons.tsx";
 import "./admin.css";
 
+/** The admin panel, at /aaravos. The first visit creates the password and PIN; after that, both are needed. */
 export default function Admin() {
   const [signedIn, setSignedIn] = useState(!!adminToken());
-  return signedIn ? <Dashboard onSignOut={() => { setAdminToken(null); setSignedIn(false); }} /> : <Login onDone={() => setSignedIn(true)} />;
+  return signedIn ? <Dashboard onSignOut={() => { setAdminToken(null); setSignedIn(false); }} /> : <Gate onDone={() => setSignedIn(true)} />;
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+function Gate({ onDone }: { onDone: () => void }) {
+  const [mode, setMode] = useState<"loading" | "setup" | "login">("loading");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [pin, setPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    adminAPI.status().then((s) => setMode(s.setup_needed ? "setup" : "login")).catch((e) => { setMode("login"); setError((e as Error).message); });
+  }, []);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (mode === "setup") {
+      if (password.length < 10) return setError("Use a password of at least 10 characters.");
+      if (password !== confirmPassword) return setError("The passwords don't match.");
+      if (!/^\d{4,8}$/.test(pin)) return setError("Use a PIN of 4 to 8 digits.");
+      if (pin !== confirmPin) return setError("The PINs don't match.");
+    }
+    setBusy(true);
+    try {
+      if (mode === "setup") await adminAPI.setup(password, pin);
+      else await adminAPI.login(password, pin);
+      onDone();
+    } catch (err) {
+      const message = (err as Error).message;
+      if (/already set up/i.test(message)) setMode("login");
+      if (/isn't set up/i.test(message)) setMode("setup");
+      setError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pinProps = { inputMode: "numeric" as const, pattern: "[0-9]*", maxLength: 8, autoComplete: "off" };
+  if (mode === "loading") return <div className="center"><div className="loader" aria-label="Loading" /></div>;
   return (
     <div className="admin">
-      <form className="login" onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true);
-        setError(null);
-        try {
-          await adminAPI.login(password);
-          onDone();
-        } catch (err) {
-          setError((err as Error).message);
-        } finally {
-          setBusy(false);
-        }
-      }}>
+      <form className="login" onSubmit={submit}>
         <p className="eyebrow">Delicious</p>
-        <h1 style={{ margin: "0 0 10px" }}>Admin</h1>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" autoComplete="current-password" aria-label="Password" autoFocus />
-        <button className="pill" disabled={busy || !password}>{busy ? "Signing in…" : "Sign in"}</button>
+        <h1 style={{ margin: "0 0 4px" }}>{mode === "setup" ? "Create admin login" : "Admin"}</h1>
+        {mode === "setup" && <p className="hint" style={{ margin: "0 0 8px" }}>This is the first visit, so choose the password and PIN that will protect this panel. Only you will know them.</p>}
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" autoComplete={mode === "setup" ? "new-password" : "current-password"} aria-label="Password" autoFocus />
+        {mode === "setup" && <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Repeat password" autoComplete="new-password" aria-label="Repeat password" />}
+        <input type="password" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} placeholder="PIN" aria-label="PIN" {...pinProps} />
+        {mode === "setup" && <input type="password" value={confirmPin} onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ""))} placeholder="Repeat PIN" aria-label="Repeat PIN" {...pinProps} />}
+        <button className="pill" disabled={busy || !password || !pin}>{busy ? (mode === "setup" ? "Creating…" : "Signing in…") : mode === "setup" ? "Create login" : "Sign in"}</button>
         {error && <p className="error" role="alert">{error}</p>}
-        <a className="hint" href="#/">Back to the feed</a>
+        <a className="hint" href="/">Back to the feed</a>
       </form>
     </div>
   );
@@ -175,7 +203,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         <button className="pill small" onClick={generate} disabled={busy === "generate"}>
           <Sparkle style={{ width: 18, height: 18 }} /> {busy === "generate" ? "Making…" : "Make one now"}
         </button>
-        <a className="pill small ghost" href="#/">Feed</a>
+        <a className="pill small ghost" href="/">Feed</a>
         <button className="pill small ghost" onClick={onSignOut}>Sign out</button>
         <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onChange={(e) => { upload(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
       </header>

@@ -3,12 +3,11 @@
 //   POST /events                   engagement events from the apps
 //   POST /audio                    voice line for a post (generated on first request, then cached)
 //   POST /tick                     one generation step (pg_cron, bearer = settings.cron_secret)
-//   /admin/*                       admin API (password login → bearer token)
+//   /admin/*                       admin API (first run creates the password + PIN; login → bearer token)
 import { speak } from "./ai.ts";
 import { insert, MEDIA_BUCKET, patch, publicURL, removeObjects, rest, rpc, settings, sha256, upload, UPLOAD_BUCKET } from "./db.ts";
 import { tick } from "./generate.ts";
 
-const ADMIN_PASSWORD = Deno.env.get("DELICIOUS_ADMIN_PASSWORD") ?? "";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_TYPES = new Set(["view", "watch", "complete", "like", "unlike", "share"]);
 
@@ -135,18 +134,108 @@ async function audio(req: Request): Promise<Response> {
 
 // ---------- admin ----------
 
-async function login(req: Request): Promise<Response> {
-  const body = await req.json().catch(() => null);
-  const given = String(body?.password ?? "");
-  const ok = ADMIN_PASSWORD.length >= 8 && given.length === ADMIN_PASSWORD.length &&
-    (await sha256(given)) === (await sha256(ADMIN_PASSWORD));
-  if (!ok) {
-    await new Promise((r) => setTimeout(r, 800));
-    return json({ error: "Wrong password" }, 401);
-  }
-  const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+// Admin sign-in: a password and a PIN, both stored only as salted PBKDF2 hashes. The first visit
+// creates them; after that, 5 wrong tries lock sign-in for 15 minutes.
+const PBKDF2_ITERATIONS = 150_000;
+const MAX_TRIES = 5;
+const LOCK_MINUTES = 15;
+
+type Credentials = {
+  password_hash: string;
+  password_salt: string;
+  pin_hash: string;
+  pin_salt: string;
+  iterations: number;
+  failed_count: number;
+  locked_until: string | null;
+};
+
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+const randomHex = (n: number) => hex(crypto.getRandomValues(new Uint8Array(n)));
+const fromHex = (h: string) => new Uint8Array(h.match(/../g)!.map((x) => parseInt(x, 16)));
+
+async function pbkdf2(secret: string, saltHex: string, iterations: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: fromHex(saltHex), iterations }, key, 256);
+  return hex(new Uint8Array(bits));
+}
+
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function credentials(): Promise<Credentials | null> {
+  const rows: Credentials[] = await rest("delicious_admin_credentials?id=eq.1&select=*");
+  return rows[0] ?? null;
+}
+
+async function newSession(): Promise<Response> {
+  const token = randomHex(32);
   await insert("delicious_admin_sessions", { token_hash: await sha256(token), expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString() });
   return json({ token });
+}
+
+function validPassword(p: string) {
+  return p.length >= 10 && p.length <= 200;
+}
+const validPin = (p: string) => /^\d{4,8}$/.test(p);
+
+async function adminStatus(): Promise<Response> {
+  return json({ setup_needed: !(await credentials()) });
+}
+
+async function setup(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => null);
+  const password = String(body?.password ?? "");
+  const pin = String(body?.pin ?? "");
+  if (!validPassword(password)) return json({ error: "Use a password of at least 10 characters." }, 400);
+  if (!validPin(pin)) return json({ error: "Use a PIN of 4 to 8 digits." }, 400);
+  if (await credentials()) return json({ error: "Admin is already set up. Sign in instead." }, 409);
+  const password_salt = randomHex(16);
+  const pin_salt = randomHex(16);
+  try {
+    // id is always 1, so a second setup racing this one fails on the primary key.
+    await insert("delicious_admin_credentials", {
+      id: 1,
+      password_hash: await pbkdf2(password, password_salt, PBKDF2_ITERATIONS),
+      password_salt,
+      pin_hash: await pbkdf2(pin, pin_salt, PBKDF2_ITERATIONS),
+      pin_salt,
+      iterations: PBKDF2_ITERATIONS,
+    });
+  } catch {
+    return json({ error: "Admin is already set up. Sign in instead." }, 409);
+  }
+  return newSession();
+}
+
+async function login(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => null);
+  const password = String(body?.password ?? "");
+  const pin = String(body?.pin ?? "");
+  const c = await credentials();
+  if (!c) return json({ error: "Admin isn't set up yet.", setup_needed: true }, 409);
+  if (c.locked_until && Date.parse(c.locked_until) > Date.now()) {
+    const mins = Math.ceil((Date.parse(c.locked_until) - Date.now()) / 60_000);
+    return json({ error: `Too many tries. Try again in ${mins} minute${mins === 1 ? "" : "s"}.` }, 429);
+  }
+  const [p, n] = await Promise.all([pbkdf2(password, c.password_salt, c.iterations), pbkdf2(pin, c.pin_salt, c.iterations)]);
+  const ok = sameText(p, c.password_hash) && sameText(n, c.pin_hash);
+  if (!ok) {
+    const failed = c.failed_count + 1;
+    const lock = failed >= MAX_TRIES;
+    await patch("delicious_admin_credentials", "id=eq.1", {
+      failed_count: lock ? 0 : failed,
+      locked_until: lock ? new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString() : null,
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    return json({ error: lock ? `Too many tries. Sign-in is locked for ${LOCK_MINUTES} minutes.` : "Wrong password or PIN." }, 401);
+  }
+  if (c.failed_count || c.locked_until) await patch("delicious_admin_credentials", "id=eq.1", { failed_count: 0, locked_until: null });
+  return newSession();
 }
 
 async function isAdmin(req: Request): Promise<boolean> {
@@ -226,6 +315,8 @@ async function adminSettings(req: Request): Promise<Response> {
 
 async function adminRoute(req: Request, url: URL, parts: string[]): Promise<Response> {
   const [, what, id] = parts; // ["admin", what, id?]
+  if (what === "status" && req.method === "GET") return adminStatus();
+  if (what === "setup" && req.method === "POST") return setup(req);
   if (what === "login" && req.method === "POST") return login(req);
   if (!(await isAdmin(req))) return json({ error: "Sign in again" }, 401);
 

@@ -20,7 +20,8 @@ function useHash(): string {
 
 export default function App() {
   const hash = useHash();
-  if (hash.startsWith("#/admin")) {
+  // The admin panel lives at /aaravos and is not linked from the app.
+  if (location.pathname.replace(/\/+$/, "") === "/aaravos") {
     return (
       <Suspense fallback={<div className="center"><div className="loader" /></div>}>
         <Admin />
