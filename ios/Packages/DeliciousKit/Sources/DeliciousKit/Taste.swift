@@ -22,7 +22,7 @@ public enum Taste {
         switch type {
         case .like: return 3
         case .unlike: return -3
-        case .share: return 2.5
+        case .share: return 4
         case .audio: return 2
         case .complete: return 1
         case .notInterested: return -6
@@ -65,6 +65,11 @@ public enum Taste {
         return total > 0 ? same / total : 0
     }
 
+    /// Score cut for the nth post of a scene already in the page: 0, then decaying toward a floor.
+    static func repeatPenalty(_ n: Int) -> Double {
+        1.5 * (1 - (0.75 * pow(0.5, Double(n)) + 0.25))
+    }
+
     /// A stable number in 0..<1 for a string (FNV-1a over UTF-16, like the server).
     static func unit(_ text: String) -> Double {
         var h: UInt32 = 0x811c9dc5
@@ -101,6 +106,7 @@ public struct SessionTaste: Sendable {
         var left = upcoming.map { (post: $0, score: ($0.score ?? 0) + 1.5 * Taste.match($0.traits, affinity)) }
         var out: [Post] = []
         var last: [[String: String]?] = recent.suffix(2).map { Optional($0) }
+        var scenes: [String: Int] = [:]
         while !left.isEmpty {
             let explore = (offset + out.count) % 5 == 4 && !affinity.isEmpty
             var best = 0
@@ -109,7 +115,7 @@ public struct SessionTaste: Sendable {
                 let alike = last.map { Taste.similarity(item.post.traits, $0) }.max() ?? 0
                 let value = explore
                     ? Taste.novelty(item.post.traits, affinity) + Taste.unit(seed + "x" + item.post.id) + (item.score < -6 ? -20 : 0)
-                    : item.score - 2.5 * alike
+                    : item.score - 2.5 * alike - Taste.repeatPenalty(scenes[item.post.traits?["scene"] ?? ""] ?? 0)
                 if value > bestValue {
                     bestValue = value
                     best = i
@@ -117,6 +123,7 @@ public struct SessionTaste: Sendable {
             }
             let pick = left.remove(at: best).post
             out.append(pick)
+            if let scene = pick.traits?["scene"] { scenes[scene, default: 0] += 1 }
             last.append(pick.traits)
             if last.count > 2 { last.removeFirst() }
         }

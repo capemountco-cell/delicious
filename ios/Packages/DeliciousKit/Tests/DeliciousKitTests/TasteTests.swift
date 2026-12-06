@@ -56,4 +56,11 @@ final class TasteTests: XCTestCase {
         // Same FNV-1a as the server's unit(); the value for "x" is fixed.
         XCTAssertEqual(Taste.unit("x"), Double(UInt32(0xfd0c5087)) / 4_294_967_296, accuracy: 1e-12)
     }
+
+    func testSceneRepeatsDecayToAFloorAndSharesLead() {
+        XCTAssertEqual(Taste.repeatPenalty(0), 0)
+        XCTAssertLessThan(Taste.repeatPenalty(1), Taste.repeatPenalty(2))
+        XCTAssertLessThanOrEqual(Taste.repeatPenalty(30), 1.125 + 1e-9)
+        XCTAssertGreaterThan(Taste.weight(.share), Taste.weight(.like))
+    }
 }

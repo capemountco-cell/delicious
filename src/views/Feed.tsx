@@ -87,7 +87,7 @@ export default function FeedView({ active }: { active: boolean }) {
 
   return (
     <>
-      <div className="topbar"><span className="wordmark">Delicious</span></div>
+      <div className="topbar"><span className="wordmark">Funimation</span></div>
       <Pager
         items={posts}
         keyOf={(p) => p.id}

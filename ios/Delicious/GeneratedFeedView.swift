@@ -137,11 +137,12 @@ struct GeneratedFeedView: View {
     private var header: some View {
         ZStack {
             if onClose == nil {
-                Text("Delicious")
+                Text("Funimation")
                     .font(.system(size: 17, weight: .bold))
                     .tracking(0.4)
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.5), radius: 8)
+                    .opacity(0.7)
                     .accessibilityAddTraits(.isHeader)
             }
             HStack {

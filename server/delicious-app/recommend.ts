@@ -5,6 +5,13 @@
 //  * consecutive posts are kept different from each other, already-seen posts don't come back,
 //    and a share of slots explores new styles so the feed doesn't narrow into one look;
 //  * "Not interested" is a strong negative; new viewers start from what's popular.
+// From X's open-sourced For You ranking (github.com/twitter/the-algorithm, xai-org/x-algorithm):
+//  * "people who liked this also liked that": posts are related by who engaged with them, which
+//    catches taste the traits miss (the SimClusters / UTEG idea, without a follow graph);
+//  * feedback fatigue: "not interested" holds back look-alike posts strongly at first, and the
+//    hold fades over two weeks instead of lasting forever;
+//  * shares are the strongest positive; repeats of one scene in a page decay to a floor
+//    (X's author-diversity rule, applied to scenes).
 // The same file runs on the server (ranking pages, steering generation) and in the web app
 // (re-ranking the next few posts instantly after each swipe). Pure functions, unit-tested with Node.
 import { CAMERAS, EXPRESSIONS, EXTRAS, EYES, FIGURES, HAIR, LIGHTING, newRecipe, POSES, SCENES, SKIN, type Rand, type Recipe } from "./recipe.ts";
@@ -41,7 +48,7 @@ export function signalWeight(type: string, valueMs?: number | null, durationMs?:
   switch (type) {
     case "like": return 3;
     case "unlike": return -3;
-    case "share": return 2.5;
+    case "share": return 4; // the strongest positive on X too
     case "audio": return 2; // pressed to hear her voice
     case "complete": return 1; // watched through (each loop counts)
     case "not_interested": return -6;
@@ -128,9 +135,60 @@ export function similarity(a: Traits | null | undefined, b: Traits | null | unde
 export type Popularity = { views: number; likes: number; completes: number; shares: number; audio_plays: number; quick_skips?: number; not_interested?: number };
 export function quality(s: Popularity | undefined): number {
   if (!s) return 0;
-  const good = 3 * Math.max(0, s.likes) + 2.5 * s.shares + 2 * s.audio_plays + s.completes;
+  const good = 3 * Math.max(0, s.likes) + 4 * s.shares + 2 * s.audio_plays + s.completes;
   const bad = 1.2 * (s.quick_skips ?? 0) + 6 * (s.not_interested ?? 0);
   return Math.max(-1, Math.min(1.5, (good - bad) / (Number(s.views) + 6)));
+}
+
+/** One device's net positive engagement with one post (likes, shares, voice plays, loops). */
+export type Engagement = { device_id: string; post_id: string; weight: number };
+
+/**
+ * "People who liked this also liked that": for each post the viewer engaged with, how close every
+ * other post is, by cosine similarity over who engaged with both. Returns a score per post id,
+ * summed over the viewer's own positives (weighted by how strongly they engaged).
+ */
+export function coEngagement(all: Engagement[], mine: Map<string, number>): Map<string, number> {
+  const byPost = new Map<string, Map<string, number>>();
+  for (const e of all) {
+    if (!(e.weight > 0)) continue;
+    let v = byPost.get(e.post_id);
+    if (!v) byPost.set(e.post_id, (v = new Map()));
+    v.set(e.device_id, (v.get(e.device_id) ?? 0) + Math.min(e.weight, 10));
+  }
+  const norm = new Map<string, number>();
+  for (const [id, v] of byPost) norm.set(id, Math.sqrt([...v.values()].reduce((a, x) => a + x * x, 0)));
+  const out = new Map<string, number>();
+  for (const [liked, strength] of mine) {
+    const a = byPost.get(liked);
+    if (!a || !(strength > 0)) continue;
+    for (const [id, b] of byPost) {
+      if (id === liked) continue;
+      let dot = 0;
+      for (const [device, x] of a) dot += x * (b.get(device) ?? 0);
+      if (dot > 0) out.set(id, (out.get(id) ?? 0) + Math.min(strength, 10) * (dot / (norm.get(liked)! * norm.get(id)!)));
+    }
+  }
+  return out;
+}
+
+/** A "not interested" from the viewer, to hold back posts that look like it for a while. */
+export type Dismissal = { recipe: Traits | null; at: string };
+export const FATIGUE_DAYS = 14;
+
+/** How much look-alikes of dismissed posts are held back: strongest at first, gone after two weeks. */
+export function fatigue(recipe: Traits | null | undefined, dismissed: Dismissal[], now = Date.now()): number {
+  let worst = 0;
+  for (const d of dismissed) {
+    const left = 1 - Math.max(0, now - Date.parse(d.at)) / (FATIGUE_DAYS * 86_400_000);
+    if (left > 0) worst = Math.max(worst, left * similarity(recipe, d.recipe));
+  }
+  return worst;
+}
+
+/** Score cut for the nth post of a scene already in the page: 0, then decaying toward a floor (as X does per author). */
+export function repeatPenalty(n: number): number {
+  return 1.5 * (1 - (0.75 * Math.pow(0.5, n) + 0.25));
 }
 
 export type Candidate = { id: string; recipe: Traits | null; at: string };
@@ -146,7 +204,7 @@ export function rank<T extends Candidate>(
   aff: Affinity,
   seen: Set<string>,
   seed: string,
-  opts: { now?: number; popularity?: Map<string, Popularity>; recent?: Traits[] } = {},
+  opts: { now?: number; popularity?: Map<string, Popularity>; recent?: Traits[]; co?: Map<string, number>; dismissed?: Dismissal[] } = {},
 ): Ranked<T>[] {
   const now = opts.now ?? Date.now();
   const pool = posts.map((p) => {
@@ -155,6 +213,8 @@ export function rank<T extends Candidate>(
       match(p.recipe, aff) +
       1.2 * quality(opts.popularity?.get(p.id)) +
       1.2 * Math.exp(-ageHours / 48) +
+      2 * Math.tanh((opts.co?.get(p.id) ?? 0) / 2) -
+      5 * fatigue(p.recipe, opts.dismissed ?? [], now) +
       0.6 * unit(seed + p.id) -
       (seen.has(p.id) ? 12 : 0);
     return { ...p, score };
@@ -162,11 +222,15 @@ export function rank<T extends Candidate>(
   return diversify(pool, aff, opts.recent ?? [], seed);
 }
 
-/** Greedy pick: best score, minus likeness to the last two picks; every fifth slot explores. */
+/**
+ * Greedy pick: best score, minus likeness to the last two picks and a growing cut for each repeat
+ * of a scene already in the page; every fifth slot explores.
+ */
 export function diversify<T extends Candidate & { score: number }>(pool: T[], aff: Affinity, recent: Traits[], seed: string, offset = 0): T[] {
   const left = [...pool];
   const out: T[] = [];
   const last: (Traits | null)[] = [...recent.slice(-2)];
+  const scenes = new Map<string, number>();
   while (left.length) {
     // Exploration slots are fixed positions in the feed (5th, 10th…), so re-ranking never pushes them away.
     const explore = (offset + out.length) % 5 === 4 && aff.size > 0;
@@ -177,7 +241,7 @@ export function diversify<T extends Candidate & { score: number }>(pool: T[], af
       const alike = Math.max(0, ...last.map((r) => similarity(p.recipe, r)));
       const value = explore
         ? novelty(p.recipe, aff) + unit(seed + "x" + p.id) + (p.score < -6 ? -20 : 0)
-        : p.score - 2.5 * alike;
+        : p.score - 2.5 * alike - repeatPenalty(scenes.get(p.recipe?.scene ?? "") ?? 0);
       if (value > bestValue) {
         bestValue = value;
         best = i;
@@ -185,6 +249,7 @@ export function diversify<T extends Candidate & { score: number }>(pool: T[], af
     }
     const [pick] = left.splice(best, 1);
     out.push(pick);
+    if (pick.recipe?.scene) scenes.set(pick.recipe.scene, (scenes.get(pick.recipe.scene) ?? 0) + 1);
     last.push(pick.recipe);
     if (last.length > 2) last.shift();
   }

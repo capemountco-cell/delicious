@@ -119,3 +119,45 @@ test("new recipes lean toward liked traits but keep exploring", () => {
   const share = hits / 1000;
   assert.ok(share > 0.12 && share < 0.6, `liked scene share ${share}`);
 });
+
+test("people who liked this also liked that: co-engaged posts rise", async () => {
+  const { coEngagement } = await import("./recommend.ts");
+  const all = [
+    { device_id: "a", post_id: "x", weight: 3 }, { device_id: "a", post_id: "y", weight: 3 },
+    { device_id: "b", post_id: "x", weight: 3 }, { device_id: "b", post_id: "y", weight: 4 },
+    { device_id: "c", post_id: "z", weight: 3 },
+    { device_id: "me", post_id: "x", weight: 3 },
+  ];
+  const co = coEngagement(all, new Map([["x", 3]]));
+  assert.ok((co.get("y") ?? 0) > 0.5, `y ${co.get("y")}`);
+  assert.equal(co.get("z") ?? 0, 0);
+  const posts = ["y", "z"].map((id) => ({ id, recipe: null, at: new Date().toISOString() }));
+  const ranked = rank(posts, new Map(), new Set(), "s", { co });
+  assert.equal(ranked[0].id, "y");
+});
+
+test("feedback fatigue: look-alikes of a dismissed post are held back, then recover", async () => {
+  const { fatigue, FATIGUE_DAYS } = await import("./recommend.ts");
+  const look = { scene: "rooftop", outfit: "red dress", hair: "black bob", skin: "olive", figure: "athletic", pose: "leaning" };
+  const now = Date.parse("2026-06-01T00:00:00Z");
+  const fresh = [{ recipe: look, at: new Date(now - 60_000).toISOString() }];
+  assert.ok(fatigue(look, fresh, now) > 0.95);
+  assert.ok(fatigue({ ...look, scene: "beach", outfit: "linen", hair: "red curls" }, fresh, now) < fatigue(look, fresh, now));
+  const half = [{ recipe: look, at: new Date(now - (FATIGUE_DAYS / 2) * 86_400_000).toISOString() }];
+  assert.ok(Math.abs(fatigue(look, half, now) - 0.5) < 0.01);
+  const old = [{ recipe: look, at: new Date(now - (FATIGUE_DAYS + 1) * 86_400_000).toISOString() }];
+  assert.equal(fatigue(look, old, now), 0);
+});
+
+test("one scene doesn't fill a page: repeats are cut more each time, down to a floor", async () => {
+  const { repeatPenalty, diversify } = await import("./recommend.ts");
+  assert.equal(repeatPenalty(0), 0);
+  assert.ok(repeatPenalty(1) < repeatPenalty(2) && repeatPenalty(2) < repeatPenalty(5) && repeatPenalty(20) <= 1.125 + 1e-9);
+  const at = new Date().toISOString();
+  const pool = [
+    ...Array.from({ length: 4 }, (_, i) => ({ id: "r" + i, recipe: { scene: "rooftop", outfit: "o" + i, hair: "h" + i }, at, score: 3 - i * 0.01 })),
+    { id: "b", recipe: { scene: "beach", outfit: "ob", hair: "hb" }, at, score: 2.2 },
+  ];
+  const order = diversify(pool, new Map(), [], "s").map((p) => p.id);
+  assert.ok(order.indexOf("b") < 3, order.join(" "));
+});

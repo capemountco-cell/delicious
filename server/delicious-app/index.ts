@@ -9,7 +9,7 @@
 import { speak } from "./ai.ts";
 import { insert, MEDIA_BUCKET, patch, publicURL, removeObjects, rest, rpc, settings, sha256, upload, UPLOAD_BUCKET } from "./db.ts";
 import { tick } from "./generate.ts";
-import { type Candidate, learn, type Popularity, publicTraits, rank, type Signal, type Traits } from "./recommend.ts";
+import { type Candidate, coEngagement, type Engagement, learn, type Popularity, publicTraits, rank, type Signal, type Traits } from "./recommend.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_TYPES = new Set(["view", "watch", "complete", "like", "unlike", "share", "not_interested"]);
@@ -93,18 +93,24 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
   const exclude = new Set(excludeParam.split(",").filter((id) => UUID.test(id)).slice(0, 150));
   type Row = PostRow & { recipe: Traits | null };
   type History = { type: string; value_ms: number | null; duration_ms: number | null; post_id: string; created_at: string; delicious_posts: { recipe: Traits | null } | null };
-  const [posts, history, stats]: [Row[], History[], (Popularity & { post_id: string })[]] = await Promise.all([
+  const [posts, history, stats, engagement]: [Row[], History[], (Popularity & { post_id: string })[], Engagement[]] = await Promise.all([
     rest(`delicious_posts?${VISIBLE}&order=ready_at.desc&limit=400&select=${POST_COLUMNS},recipe`),
     rest(`delicious_events?device_id=eq.${encodeURIComponent(device)}&order=created_at.desc&limit=2000&select=type,value_ms,duration_ms,post_id,created_at,delicious_posts(recipe)`),
     rest("delicious_post_stats?select=post_id,views,likes,completes,shares,audio_plays,quick_skips,not_interested&limit=5000"),
+    allEngagement(),
   ]);
   const signals: Signal[] = history.map((h) => ({ type: h.type, value_ms: h.value_ms, duration_ms: h.duration_ms, recipe: h.delicious_posts?.recipe, at: h.created_at }));
   const taste = learn(signals);
   const seen = new Set(history.filter((h) => h.type === "view" || h.type === "not_interested").map((h) => h.post_id));
   const recent = history.filter((h) => h.type === "view").slice(0, 2).reverse().map((h) => h.delicious_posts?.recipe ?? {});
   const popularity = new Map(stats.map((s) => [s.post_id, s]));
+  // "People who liked this also liked that", from everyone's engagement (X's SimClusters idea).
+  const mine = new Map(engagement.filter((e) => e.device_id === device).map((e) => [e.post_id, e.weight]));
+  const co = coEngagement(engagement, mine);
+  // Feedback fatigue: look-alikes of "not interested" posts are held back, fading over two weeks.
+  const dismissed = history.filter((h) => h.type === "not_interested").map((h) => ({ recipe: h.delicious_posts?.recipe ?? null, at: h.created_at }));
   const candidates = posts.filter((p) => !exclude.has(p.id)).map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
-  const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent }).slice(0, limit);
+  const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent, co, dismissed }).slice(0, limit);
   const items = page.map((p) => ({
     ...publicPost(p, popularity.get(p.id) as Stats | undefined),
     traits: publicTraits(p.recipe),
@@ -112,6 +118,17 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
   }));
   // next_before is just a "there is more" marker here; the apps send what they already have as exclude.
   return json({ posts: items, next_before: page.length === limit ? "more" : null });
+}
+
+/** Net positive engagement per device and post (last 60 days), read in pages of 1000. */
+async function allEngagement(): Promise<Engagement[]> {
+  const out: Engagement[] = [];
+  for (let offset = 0; offset < 20_000; offset += 1000) {
+    const page: Engagement[] = await rest(`delicious_engagement?select=device_id,post_id,weight&order=device_id,post_id&limit=1000&offset=${offset}`);
+    out.push(...page);
+    if (page.length < 1000) break;
+  }
+  return out;
 }
 
 async function postsByID(url: URL): Promise<Response> {
