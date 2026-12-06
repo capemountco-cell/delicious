@@ -78,7 +78,9 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Settings")
-XX, isPresented: $confirmClear, titleVisibility: .visible) {
+            .navigationBarTitleDisplayMode(.large)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 72) } // room for the tab bar
+            .confirmationDialog("Delete all saved links?", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Delete all", role: .destructive) { model.removeAll() }
             } message: {
                 Text("This removes every saved link from this iPhone.")
