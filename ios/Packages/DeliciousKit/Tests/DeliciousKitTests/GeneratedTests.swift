@@ -7,13 +7,13 @@ final class GeneratedTests: XCTestCase {
     func testDecodesFeedPage() async throws {
         let http = StubHTTP()
         let api = GeneratedAPI(base: base, http: http)
-        http.on(api.feedURL(before: nil).absoluteString, """
+        http.on(api.feedURL(deviceID: "dev").absoluteString, """
         {"posts":[
           {"id":"a","kind":"video","video_url":"https://cdn.example.com/a.mp4","image_url":"https://cdn.example.com/a.png","caption":"Hi","has_voice":true,"likes":3,"created_at":"2026-12-06T13:00:00Z"},
           {"id":"b","kind":"image","video_url":null,"image_url":"https://cdn.example.com/b.png","caption":null,"has_voice":false,"likes":-2,"created_at":"2026-12-06T12:00:00Z"}
         ],"next_before":"2026-12-06T12:00:00Z"}
         """, contentType: "application/json")
-        let page = try await api.feed()
+        let page = try await api.feed(deviceID: "dev")
         XCTAssertEqual(page.posts.count, 2)
         XCTAssertEqual(page.posts[0].videoURL?.absoluteString, "https://cdn.example.com/a.mp4")
         XCTAssertTrue(page.posts[0].hasVoice)
@@ -22,13 +22,27 @@ final class GeneratedTests: XCTestCase {
         XCTAssertEqual(page.nextBefore, "2026-12-06T12:00:00Z")
     }
 
-    func testFeedURLCarriesCursor() {
+    func testFeedURLCarriesDeviceAndExclusions() {
         let api = GeneratedAPI(base: base, http: StubHTTP())
-        let url = api.feedURL(before: "2026-12-06T12:00:00+00:00")
+        let url = api.feedURL(deviceID: "ios-1", exclude: ["a", "b"])
         XCTAssertEqual(url.path, "/functions/v1/delicious-app/feed")
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        XCTAssertEqual(items.first(where: { $0.name == "before" })?.value, "2026-12-06T12:00:00+00:00")
-        XCTAssertEqual(items.first(where: { $0.name == "limit" })?.value, "10")
+        XCTAssertEqual(items.first(where: { $0.name == "device_id" })?.value, "ios-1")
+        XCTAssertEqual(items.first(where: { $0.name == "exclude" })?.value, "a,b")
+        XCTAssertEqual(items.first(where: { $0.name == "limit" })?.value, "8")
+        XCTAssertNil(URLComponents(url: api.feedURL(deviceID: "x"), resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "exclude" }))
+    }
+
+    func testPostsByIDKeepOrder() async throws {
+        let http = StubHTTP()
+        let api = GeneratedAPI(base: base, http: http)
+        http.on(api.postsURL(ids: ["b", "a"]).absoluteString, """
+        {"posts":[{"id":"b","image_url":"https://cdn.example.com/b.png"},{"id":"a","image_url":"https://cdn.example.com/a.png"}]}
+        """, contentType: "application/json")
+        let posts = try await api.posts(ids: ["b", "a"])
+        XCTAssertEqual(posts.map(\.id), ["b", "a"])
+        let none = try await api.posts(ids: [])
+        XCTAssertTrue(none.isEmpty)
     }
 
     func testServerErrorMessageIsShown() async {

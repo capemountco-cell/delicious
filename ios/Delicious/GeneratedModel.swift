@@ -2,8 +2,8 @@ import DeliciousKit
 import Foundation
 import Observation
 
-/// State of the generated feed: the posts loaded so far, likes on this iPhone, and engagement
-/// waiting to be sent.
+/// State of the generated feed: the posts loaded so far, likes on this iPhone (which fill Saved),
+/// and engagement waiting to be sent. The server ranks each page from this iPhone's likes and watching.
 @MainActor
 @Observable
 final class GeneratedModel {
@@ -11,9 +11,15 @@ final class GeneratedModel {
     private(set) var isLoading = false
     private(set) var reachedEnd = false
     private(set) var errorMessage: String?
-    private(set) var liked: Set<String>
+    /// Liked post ids, newest first.
+    private(set) var likedIDs: [String]
+    /// The liked posts themselves, for Saved.
+    private(set) var savedPosts: [Post] = []
+    private(set) var savedLoaded = false
+    private(set) var savedError: String?
 
-    @ObservationIgnored private var nextBefore: String?
+    var liked: Set<String> { Set(likedIDs) }
+
     @ObservationIgnored private var batcher = EventBatcher()
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private let api: GeneratedAPI?
@@ -25,7 +31,7 @@ final class GeneratedModel {
     init(api: GeneratedAPI? = GeneratedModel.defaultAPI(), defaults: UserDefaults = .standard) {
         self.api = api
         self.defaults = defaults
-        self.liked = Set(defaults.stringArray(forKey: Self.likedKey) ?? [])
+        self.likedIDs = defaults.stringArray(forKey: Self.likedKey) ?? []
     }
 
     nonisolated static func defaultAPI() -> GeneratedAPI? {
@@ -49,19 +55,18 @@ final class GeneratedModel {
         isLoading = true
         defer { isLoading = false }
         do {
-            let page = try await api.feed(before: nextBefore)
+            let page = try await api.feed(deviceID: deviceID, exclude: posts.map(\.id))
+            let before = posts.count
             posts = PostList.appending(page.posts, to: posts)
-            nextBefore = page.nextBefore
-            reachedEnd = page.nextBefore == nil
+            reachedEnd = page.nextBefore == nil || posts.count == before
             errorMessage = nil
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
     }
 
-    /// Starts again from the newest posts.
+    /// Starts again with a fresh ranking.
     func reload() async {
-        nextBefore = nil
         reachedEnd = false
         let old = posts
         posts = []
@@ -71,18 +76,45 @@ final class GeneratedModel {
 
     // MARK: Likes
 
-    func isLiked(_ post: Post) -> Bool { liked.contains(post.id) }
+    func isLiked(_ post: Post) -> Bool { likedIDs.contains(post.id) }
 
+    /// A like saves the post and tells the server straight away, so the next page reflects it.
     func setLiked(_ on: Bool, for post: Post) {
         guard on != isLiked(post) else { return }
-        if on { liked.insert(post.id) } else { liked.remove(post.id) }
-        defaults.set(Array(liked), forKey: Self.likedKey)
+        if on {
+            likedIDs.insert(post.id, at: 0)
+            savedPosts.removeAll { $0.id == post.id }
+            savedPosts.insert(post, at: 0)
+        } else {
+            likedIDs.removeAll { $0 == post.id }
+            savedPosts.removeAll { $0.id == post.id }
+        }
+        defaults.set(likedIDs, forKey: Self.likedKey)
         record(EngagementEvent(postID: post.id, type: on ? .like : .unlike))
+        flush()
     }
 
     func clearLikes() {
-        liked = []
+        likedIDs = []
+        savedPosts = []
         defaults.removeObject(forKey: Self.likedKey)
+    }
+
+    /// Fetches the liked posts for Saved, newest like first.
+    func loadSaved() async {
+        guard let api else { savedLoaded = true; return }
+        let ids = likedIDs
+        do {
+            let found = try await api.posts(ids: ids)
+            // Likes made while the request was out stay, in their place.
+            let byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let known = Dictionary(savedPosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            savedPosts = likedIDs.compactMap { byID[$0] ?? known[$0] }
+            savedError = nil
+        } catch {
+            savedError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+        savedLoaded = true
     }
 
     // MARK: Engagement

@@ -74,3 +74,24 @@ struct GlassCircleStyle: ButtonStyle {
             .contentShape(Circle())
     }
 }
+
+/// Round frosted button for the top corners (Settings, Close).
+struct HeaderButton: View {
+    let systemImage: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: Theme.touch, height: Theme.touch)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}

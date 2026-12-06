@@ -5,32 +5,48 @@ import UIKit
 
 /// The main screen: the auto-generated feed, full screen, swipe up and down.
 /// Videos autoplay and loop; sound and the voice button exist only when Sound is on in Settings.
+/// The same player shows Saved (your liked posts) when given a fixed list.
 struct GeneratedFeedView: View {
     let isActive: Bool
+    /// A fixed list (Saved) instead of the endless ranked feed.
+    var fixedPosts: [Post]? = nil
+    var onSettings: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
 
     @Environment(GeneratedModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
 
     @State private var position: String?
+
+    init(isActive: Bool, fixedPosts: [Post]? = nil, startID: String? = nil, onSettings: (() -> Void)? = nil, onClose: (() -> Void)? = nil) {
+        self.isActive = isActive
+        self.fixedPosts = fixedPosts
+        self.onSettings = onSettings
+        self.onClose = onClose
+        _position = State(initialValue: startID)
+    }
+
+    private var posts: [Post] { fixedPosts ?? model.posts }
+    private var isFixed: Bool { fixedPosts != nil }
     @State private var playback = PostPlayback()
     @State private var voice = VoicePlayer()
 
     private var currentIndex: Int? {
-        guard let position else { return model.posts.isEmpty ? nil : 0 }
-        return model.posts.firstIndex(where: { $0.id == position })
+        guard let position else { return posts.isEmpty ? nil : 0 }
+        return posts.firstIndex(where: { $0.id == position })
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
 
-            if model.posts.isEmpty {
+            if posts.isEmpty {
                 emptyState
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
-                        ForEach(model.posts) { post in
+                        ForEach(posts) { post in
                             PostPageView(
                                 post: post,
                                 slot: playback.slots[post.id],
@@ -51,19 +67,13 @@ struct GeneratedFeedView: View {
                 .scrollIndicators(.hidden)
                 .ignoresSafeArea()
 
-                Text("Delicious")
-                    .font(.system(size: 17, weight: .bold))
-                    .tracking(0.4)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.5), radius: 8)
-                    .padding(.top, 8)
-                    .accessibilityAddTraits(.isHeader)
+                header
             }
         }
         .task {
-            if model.posts.isEmpty { await model.loadMore() }
+            if posts.isEmpty, !isFixed { await model.loadMore() }
         }
-        .onChange(of: model.posts) { _, posts in
+        .onChange(of: posts) { _, posts in
             playback.configure(posts: posts, muted: muted)
             if position == nil, let first = posts.first { position = first.id }
             focusCurrent()
@@ -71,7 +81,7 @@ struct GeneratedFeedView: View {
         .onChange(of: position) { _, _ in
             voice.stop()
             focusCurrent()
-            if let i = currentIndex, i >= model.posts.count - 3 {
+            if !isFixed, let i = currentIndex, i >= posts.count - 3 {
                 Task { await model.loadMore() }
             }
         }
@@ -112,17 +122,42 @@ struct GeneratedFeedView: View {
         }
         .animation(.easeOut(duration: 0.2), value: voice.errorMessage)
         .onAppear {
-            playback.configure(posts: model.posts, muted: muted)
+            playback.configure(posts: posts, muted: muted)
             playback.onLoop = { id in model.record(EngagementEvent(postID: id, type: .complete)) }
             focusCurrent()
         }
+    }
+
+    /// Feed: the wordmark, with Settings top right. Saved: a close button top left.
+    private var header: some View {
+        ZStack {
+            if onClose == nil {
+                Text("Delicious")
+                    .font(.system(size: 17, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 8)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            HStack {
+                if let onClose {
+                    HeaderButton(systemImage: "xmark", label: "Close", action: onClose)
+                }
+                Spacer()
+                if let onSettings {
+                    HeaderButton(systemImage: "gearshape.fill", label: "Settings", action: onSettings)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 2)
     }
 
     private var muted: Bool { Settings.isMuted(soundOn: soundOn) || voice.isPlaying }
 
     private func focusCurrent() {
         guard isActive, let index = currentIndex else { return }
-        let post = model.posts[index]
+        let post = posts[index]
         guard playback.currentID != post.id || playback.watchStart == nil else { return }
         leaveCurrent()
         playback.focus(on: index)

@@ -5,7 +5,6 @@ const KEYS = {
   sound: "delicious.soundOn",
   device: "delicious.deviceId",
   liked: "delicious.liked",
-  bookmarks: "delicious.bookmarks",
   admin: "delicious.adminToken",
 } as const;
 
@@ -55,19 +54,13 @@ export function deviceId(): string {
   return id;
 }
 
+/** Liked post ids, oldest first. Saved shows them newest first. */
 export const useLiked = () => useStored<string[]>(KEYS.liked, []);
-
-export type Video = { url: string; title?: string; poster?: string };
-export type Bookmark = { id: string; key: string; source: string; title: string; videos: Video[]; createdAt: string; lastIndex: number };
-export const useBookmarks = () => useStored<Bookmark[]>(KEYS.bookmarks, []);
-export const bookmarks = () => read<Bookmark[]>(KEYS.bookmarks, []);
-export const saveBookmarks = (list: Bookmark[]) => write(KEYS.bookmarks, list);
 
 export const adminToken = () => read<string | null>(KEYS.admin, null);
 export const setAdminToken = (t: string | null) => write(KEYS.admin, t);
 
-export function clearAll(): void {
-  for (const k of [KEYS.liked, KEYS.bookmarks]) localStorage.removeItem(k);
-  window.dispatchEvent(new CustomEvent("delicious-store", { detail: KEYS.bookmarks }));
+export function clearLikes(): void {
+  localStorage.removeItem(KEYS.liked);
   window.dispatchEvent(new CustomEvent("delicious-store", { detail: KEYS.liked }));
 }

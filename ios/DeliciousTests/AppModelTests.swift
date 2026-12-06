@@ -94,6 +94,19 @@ final class GeneratedModelTests: XCTestCase {
         XCTAssertFalse(GeneratedModel(api: nil, defaults: d).isLiked(post))
     }
 
+    func testLikesFillSavedNewestFirst() {
+        let d = defaults()
+        let model = GeneratedModel(api: nil, defaults: d)
+        let a = Post(id: "a", imageURL: URL(string: "https://cdn.example.com/a.png"))
+        let b = Post(id: "b", imageURL: URL(string: "https://cdn.example.com/b.png"))
+        model.setLiked(true, for: a)
+        model.setLiked(true, for: b)
+        XCTAssertEqual(model.savedPosts.map(\.id), ["b", "a"])
+        XCTAssertEqual(GeneratedModel(api: nil, defaults: d).likedIDs, ["b", "a"], "order is kept")
+        model.setLiked(false, for: b)
+        XCTAssertEqual(model.savedPosts.map(\.id), ["a"])
+    }
+
     func testDeviceIDIsStable() {
         let d = defaults()
         let a = GeneratedModel(api: nil, defaults: d).deviceID

@@ -1,6 +1,6 @@
-import { APP_API, PARSE_API } from "../config.ts";
+import { APP_API } from "../config.ts";
 import { EventQueue, type EngagementEvent } from "./queue.ts";
-import { adminToken, deviceId, setAdminToken, type Video } from "./store.ts";
+import { adminToken, deviceId, setAdminToken } from "./store.ts";
 
 export type Post = {
   id: string;
@@ -20,10 +20,17 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-export function loadFeed(before?: string | null): Promise<{ posts: Post[]; next_before: string | null }> {
-  const q = new URLSearchParams({ limit: "10" });
-  if (before) q.set("before", before);
+/** Next posts ranked for this device. `have` is what's already loaded (newest last), so nothing repeats. */
+export function loadFeed(have: string[]): Promise<{ posts: Post[]; next_before: string | null }> {
+  const q = new URLSearchParams({ limit: "8", device_id: deviceId() });
+  if (have.length) q.set("exclude", have.slice(-100).join(","));
   return call(`/feed?${q}`);
+}
+
+/** Posts by id, in the same order (the Saved tab shows your likes). */
+export function postsByID(ids: string[]): Promise<{ posts: Post[] }> {
+  if (!ids.length) return Promise.resolve({ posts: [] });
+  return call(`/posts?ids=${ids.slice(0, 200).join(",")}`);
 }
 
 export function voiceFor(postId: string): Promise<{ url: string; text: string }> {
@@ -56,13 +63,6 @@ document.addEventListener("visibilitychange", () => {
     leaving = false;
   }
 });
-
-export async function parseLink(url: string): Promise<{ title: string; source: string; videos: Video[]; error?: string }> {
-  const r = await fetch(`${PARSE_API}?url=${encodeURIComponent(url)}`);
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error ?? "Couldn't open that link");
-  return body;
-}
 
 // ---------- admin ----------
 

@@ -157,18 +157,34 @@ public struct GeneratedAPI: Sendable {
         }
     }
 
-    public func feedURL(before: String?, limit: Int = 10) -> URL {
+    /// The next posts ranked for this device. `exclude` is what the app already has, so nothing repeats.
+    public func feedURL(deviceID: String, exclude: [String] = [], limit: Int = 8) -> URL {
         var comps = URLComponents(url: base.appendingPathComponent("feed"), resolvingAgainstBaseURL: false)!
-        var items = [URLQueryItem(name: "limit", value: String(limit))]
-        if let before { items.append(URLQueryItem(name: "before", value: before)) }
+        var items = [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "device_id", value: deviceID)]
+        if !exclude.isEmpty { items.append(URLQueryItem(name: "exclude", value: exclude.suffix(100).joined(separator: ","))) }
         comps.queryItems = items
         return comps.url!
     }
 
-    public func feed(before: String? = nil) async throws -> PostPage {
-        let r = try await http.get(feedURL(before: before), headers: ["Accept": "application/json"])
+    public func feed(deviceID: String, exclude: [String] = []) async throws -> PostPage {
+        let r = try await http.get(feedURL(deviceID: deviceID, exclude: exclude), headers: ["Accept": "application/json"])
         try check(r)
         return try JSONDecoder().decode(PostPage.self, from: r.data)
+    }
+
+    public func postsURL(ids: [String]) -> URL {
+        var comps = URLComponents(url: base.appendingPathComponent("posts"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "ids", value: ids.prefix(200).joined(separator: ","))]
+        return comps.url!
+    }
+
+    /// Posts by id, in the same order (Saved shows your likes). Deleted posts are left out.
+    public func posts(ids: [String]) async throws -> [Post] {
+        guard !ids.isEmpty else { return [] }
+        let r = try await http.get(postsURL(ids: ids), headers: ["Accept": "application/json"])
+        try check(r)
+        struct Body: Decodable { var posts: [Post] }
+        return try JSONDecoder().decode(Body.self, from: r.data).posts
     }
 
     public func send(_ events: [EngagementEvent], deviceID: String) async throws {

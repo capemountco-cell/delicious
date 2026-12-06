@@ -9,6 +9,7 @@ import { Pager } from "./Pager.tsx";
 export default function FeedView({ active }: { active: boolean }) {
   const [posts, setPosts] = useState<Post[]>([]);
   const [next, setNext] = useState<string | null | undefined>(undefined);
+  const have = useRef<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const loading = useRef(false);
 
@@ -16,12 +17,11 @@ export default function FeedView({ active }: { active: boolean }) {
     if (loading.current || next === null) return;
     loading.current = true;
     try {
-      const page = await loadFeed(next);
-      setPosts((old) => {
-        const seen = new Set(old.map((p) => p.id));
-        return [...old, ...page.posts.filter((p) => !seen.has(p.id))];
-      });
-      setNext(page.next_before);
+      const page = await loadFeed(have.current);
+      const fresh = page.posts.filter((p) => !have.current.includes(p.id));
+      have.current = [...have.current, ...fresh.map((p) => p.id)];
+      setPosts((old) => [...old, ...fresh]);
+      setNext(fresh.length ? page.next_before : null);
       setError(null);
     } catch (e) {
       setError(String((e as Error).message));
@@ -59,11 +59,12 @@ export default function FeedView({ active }: { active: boolean }) {
     <>
       <div className="topbar"><span className="wordmark">Delicious</span></div>
       <Pager items={posts} keyOf={(p) => p.id} onNearEnd={more} render={(p, isCurrent) => <PostPage post={p} active={active && isCurrent} />} />
+
     </>
   );
 }
 
-function PostPage({ post, active }: { post: Post; active: boolean }) {
+export function PostPage({ post, active }: { post: Post; active: boolean }) {
   const [soundOn] = useSoundOn();
   const [liked, setLiked] = useLiked();
   const isLiked = liked.includes(post.id);
@@ -133,6 +134,7 @@ function PostPage({ post, active }: { post: Post; active: boolean }) {
     if (on === isLiked) return;
     setLiked(on ? [...liked, post.id] : liked.filter((id) => id !== post.id));
     events.add({ post_id: post.id, type: on ? "like" : "unlike" });
+    events.flush(); // likes shape what the feed shows next, so send them right away
   }
 
   function onTap(e: React.MouseEvent) {
@@ -153,7 +155,7 @@ function PostPage({ post, active }: { post: Post; active: boolean }) {
     const url = `${location.origin}${location.pathname}#/`;
     events.add({ post_id: post.id, type: "share" });
     try {
-      if (navigator.share) await navigator.share({ title: "Delicious", text: post.caption ?? "", url });
+      if (navigator.share) await navigator.share({ title: "Delicious", url });
       else {
         await navigator.clipboard.writeText(url);
         setToast("Link copied");
@@ -193,7 +195,7 @@ function PostPage({ post, active }: { post: Post; active: boolean }) {
       {post.video_url ? (
         <video ref={videoRef} className="media" src={post.video_url} poster={poster} loop playsInline muted preload={active ? "auto" : "metadata"} />
       ) : (
-        <img className="media still" src={poster} alt={post.caption ?? "Post"} draggable={false} />
+        <img className="media still" src={poster} alt="Post" draggable={false} />
       )}
       <div className="shade top" />
       <div className="shade" />

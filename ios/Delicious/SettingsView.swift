@@ -2,11 +2,9 @@ import DeliciousKit
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(AppModel.self) private var model
     @Environment(GeneratedModel.self) private var generated
     @AppStorage(Settings.soundOnKey) private var soundOn = Settings.soundOnDefault
-    @AppStorage(Settings.resumeKey) private var resume = Settings.resumeDefault
-    @AppStorage(Settings.serverParsingKey) private var serverParsing = Settings.serverParsingDefault
+    @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
 
     private var version: String {
@@ -21,9 +19,6 @@ struct SettingsView: View {
                     Toggle(isOn: $soundOn) {
                         Label("Sound", systemImage: soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
                     }
-                    Toggle(isOn: $resume) {
-                        Label("Resume where I left off", systemImage: "arrow.uturn.forward")
-                    }
                 } header: {
                     Text("Playback")
                 } footer: {
@@ -31,32 +26,18 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle(isOn: $serverParsing) {
-                        Label("Use Delicious server", systemImage: "server.rack")
-                    }
-                } header: {
-                    Text("Finding videos")
-                } footer: {
-                    Text("The server reads links for you and remembers results for a few hours. Your phone reads the link itself when the server is off or finds nothing.")
-                }
-
-                Section {
                     Button(role: .destructive) {
                         confirmClear = true
                     } label: {
-                        Label("Delete saved links", systemImage: "trash")
-                    }
-                    .disabled(model.feeds.isEmpty)
-                    Button(role: .destructive) {
-                        generated.clearLikes()
-                    } label: {
                         Label("Clear likes", systemImage: "heart.slash")
                     }
-                    .disabled(generated.liked.isEmpty)
+                    .disabled(generated.likedIDs.isEmpty)
                 } header: {
-                    Text("Your data")
+                    Text("Your likes")
                 } footer: {
-                    Text(model.feeds.isEmpty ? "No saved links." : "\(model.feeds.count) saved \(model.feeds.count == 1 ? "link" : "links"), \(model.feeds.reduce(0) { $0 + $1.videos.count }) videos.")
+                    Text(generated.likedIDs.isEmpty
+                        ? "Posts you like are saved in Saved, and every like teaches the feed what to show you next."
+                        : "\(generated.likedIDs.count) liked on this iPhone. They fill Saved and shape what the feed shows you next.")
                 }
 
                 Section {
@@ -71,19 +52,21 @@ struct SettingsView: View {
                     LabeledContent("Version", value: version)
                 } header: {
                     Text("About")
-                } footer: {
-                    Text("Open links from Shortcuts or other apps with delicious://open?url= followed by the link.")
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
-            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 72) } // room for the tab bar
-            .confirmationDialog("Delete all saved links?", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Delete all", role: .destructive) { model.removeAll() }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.fontWeight(.semibold)
+                }
+            }
+            .confirmationDialog("Clear all likes?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear likes", role: .destructive) { generated.clearLikes() }
             } message: {
-                Text("This removes every saved link from this iPhone.")
+                Text("Saved will be empty. The feed keeps what it has learned so far.")
             }
             .onChange(of: soundOn) { _, on in
                 AudioPolicy.apply(soundOn: on)

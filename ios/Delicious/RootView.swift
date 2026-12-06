@@ -2,42 +2,89 @@ import DeliciousKit
 import SwiftUI
 
 enum AppTab: Hashable {
-    case feed, saved, settings
+    case feed, saved
 }
 
-/// Feed (the generated feed, shown first), Saved (pasted links) and Settings, with a floating glass tab bar.
+/// A liked post opened from Saved, with the list as it was when tapped.
+struct SavedSelection: Identifiable {
+    let id = UUID()
+    let posts: [Post]
+    let startID: String
+}
+
+/// Feed (shown first) and Saved (your likes) in a floating icon-only tab bar. Settings is the gear
+/// at the top right of both.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(GeneratedModel.self) private var generated
     @State private var tab: AppTab = .feed
+    @State private var showSettings = false
+    @State private var savedPlayer: SavedSelection?
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Feed and Saved stay alive so each keeps its place when you switch back.
-            GeneratedFeedView(isActive: tab == .feed && model.presented == nil)
-                .opacity(tab == .feed ? 1 : 0)
-                .allowsHitTesting(tab == .feed)
-                .accessibilityHidden(tab != .feed)
+        @Bindable var model = model
 
-            HomeView()
+        ZStack(alignment: .bottom) {
+            // Both stay alive so each keeps its place when you switch back.
+            GeneratedFeedView(
+                isActive: tab == .feed && !showSettings && savedPlayer == nil && model.presented == nil,
+                onSettings: { showSettings = true }
+            )
+            .opacity(tab == .feed ? 1 : 0)
+            .allowsHitTesting(tab == .feed)
+            .accessibilityHidden(tab != .feed)
+
+            SavedView(onSettings: { showSettings = true }, onOpen: { savedPlayer = $0 })
                 .opacity(tab == .saved ? 1 : 0)
                 .allowsHitTesting(tab == .saved)
                 .accessibilityHidden(tab != .saved)
 
-            if tab == .settings {
-                SettingsView()
-            }
-
             TabBar(tab: $tab)
                 .padding(.bottom, 6)
+
+            if model.isResolving { resolvingOverlay }
         }
         .background(Color.black.ignoresSafeArea())
-        // A link shared into the app opens in Saved.
-        .onChange(of: model.isResolving) { _, resolving in
-            if resolving { tab = .saved }
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .environment(model)
+                .environment(generated)
+                .presentationDragIndicator(.visible)
         }
-        .onChange(of: model.presented) { _, feed in
-            if feed != nil { tab = .saved }
+        .fullScreenCover(item: $savedPlayer) { selection in
+            GeneratedFeedView(isActive: true, fixedPosts: selection.posts, startID: selection.startID, onClose: { savedPlayer = nil })
+                .environment(generated)
         }
+        // A link opened with delicious://open?url= still plays full screen.
+        .fullScreenCover(item: $model.presented) { feed in
+            FeedView(feed: feed)
+                .environment(model)
+        }
+        .alert("Couldn't open that link", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+        .animation(.easeOut(duration: 0.2), value: model.isResolving)
+    }
+
+    private var resolvingOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.75).ignoresSafeArea()
+            VStack(spacing: 18) {
+                ProgressView().controlSize(.large).tint(.white)
+                Text("Finding videos…")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
+                Button("Cancel") { model.cancelResolving() }
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 120, minHeight: 48)
+                    .background(Capsule().fill(Theme.raised))
+                    .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+            }
+        }
+        .transition(.opacity)
     }
 }
 
@@ -46,9 +93,8 @@ private struct TabBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            item(.feed, title: "Feed", systemImage: "flame.fill")
-            item(.saved, title: "Saved", systemImage: "bookmark.fill")
-            item(.settings, title: nil, systemImage: "gearshape.fill")
+            item(.feed, label: "Feed", systemImage: "flame.fill")
+            item(.saved, label: "Saved", systemImage: "bookmark.fill")
         }
         .padding(5)
         .background(Capsule().fill(.ultraThinMaterial))
@@ -56,23 +102,21 @@ private struct TabBar: View {
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
     }
 
-    private func item(_ value: AppTab, title: String?, systemImage: String) -> some View {
+    private func item(_ value: AppTab, label: String, systemImage: String) -> some View {
         let selected = tab == value
         return Button {
             tab = value
         } label: {
-            HStack(spacing: 7) {
-                Image(systemName: systemImage).font(.system(size: 16, weight: .semibold))
-                if let title { Text(title).font(.system(size: 15, weight: .semibold)) }
-            }
-            .foregroundStyle(selected ? Color.black : Theme.secondary)
-            .padding(.horizontal, 18)
-            .frame(minHeight: 46)
-            .background(Capsule().fill(selected ? Color.white : Color.clear))
-            .contentShape(Capsule())
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(selected ? Color.black : Theme.secondary)
+                .frame(minWidth: 64, minHeight: 46)
+                .padding(.horizontal, 2)
+                .background(Capsule().fill(selected ? Color.white : Color.clear))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title ?? "Settings")
+        .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .sensoryFeedback(.selection, trigger: selected)
         .animation(.spring(duration: 0.25), value: selected)

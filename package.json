@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --no-warnings --test src/lib/*.test.ts server/delicious-api/parse.test.ts server/delicious-app/recipe.test.ts"
+    "test": "node --experimental-strip-types --no-warnings --test src/lib/*.test.ts server/delicious-api/parse.test.ts server/delicious-app/recipe.test.ts server/delicious-app/recommend.test.ts"
   },
   "dependencies": {
     "react": "^18.3.1",

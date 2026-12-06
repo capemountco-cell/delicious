@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Bookmark, Flame, Gear } from "./icons.tsx";
+import { Bookmark, Close, Flame, Gear } from "./icons.tsx";
 import FeedView from "./views/Feed.tsx";
 import SavedView from "./views/Saved.tsx";
 import SettingsView from "./views/Settings.tsx";
@@ -37,10 +37,14 @@ export default function App() {
       </div>
       {tab === "saved" && <SavedView />}
       {tab === "settings" && <SettingsView />}
+      {tab === "settings" ? (
+        <a className="circle blur header-button" href="#/" aria-label="Close settings"><Close /></a>
+      ) : (
+        <a className="circle blur header-button" href="#/settings" aria-label="Settings"><Gear /></a>
+      )}
       <nav className="tabs blur" aria-label="Sections">
-        <a className="tab" href="#/" aria-current={tab === "feed" ? "page" : undefined}><Flame /> Feed</a>
-        <a className="tab" href="#/saved" aria-current={tab === "saved" ? "page" : undefined}><Bookmark /> Saved</a>
-        <a className="tab" href="#/settings" aria-current={tab === "settings" ? "page" : undefined} aria-label="Settings"><Gear /></a>
+        <a className="tab" href="#/" aria-label="Feed" aria-current={tab === "feed" ? "page" : undefined}><Flame /></a>
+        <a className="tab" href="#/saved" aria-label="Saved" aria-current={tab === "saved" ? "page" : undefined}><Bookmark /></a>
       </nav>
     </div>
   );

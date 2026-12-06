@@ -5,8 +5,9 @@
 //  4. turn one queued post into an image (uploads first).
 // A post is visible in the feed as soon as its image exists; the video replaces it when ready.
 import { chatJSON, generateImage, pollVideo, startVideo } from "./ai.ts";
+import { learn, steeredRecipe } from "./recommend.ts";
 import { download, insert, MEDIA_BUCKET, patch, publicURL, rest, settings, toBase64, upload, UPLOAD_BUCKET } from "./db.ts";
-import { imagePrompt, motionPrompt, newRecipe, recipeFromUpload, recipeKey, UPLOAD_DESCRIBE_PROMPT, voiceLine, type Recipe } from "./recipe.ts";
+import { imagePrompt, motionPrompt, recipeFromUpload, recipeKey, UPLOAD_DESCRIBE_PROMPT, voiceLine, type Recipe } from "./recipe.ts";
 
 type Post = {
   id: string;
@@ -49,8 +50,14 @@ async function topUp(dailyCap: number): Promise<string | null> {
   since.setUTCHours(0, 0, 0, 0);
   const today: { id: string }[] = await rest(`delicious_posts?created_at=gte.${since.toISOString()}&select=id`);
   if (today.length >= dailyCap) return null;
+  // Every like steers what gets made next: new recipes lean toward traits people liked in the last two weeks.
+  const twoWeeks = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  const recent: { type: string; delicious_posts: { recipe: Recipe } | null }[] = await rest(
+    `delicious_events?type=in.(like,unlike,share,complete)&created_at=gte.${twoWeeks}&order=created_at.desc&limit=3000&select=type,delicious_posts(recipe)`,
+  ).catch(() => []);
+  const taste = learn(recent.map((e) => ({ type: e.type, recipe: e.delicious_posts?.recipe })));
   for (let i = 0; i < 5; i++) {
-    const recipe = newRecipe();
+    const recipe = steeredRecipe(taste);
     try {
       const [row] = await insert("delicious_posts", { source: "auto", recipe, recipe_key: recipeKey(recipe), motion_prompt: motionPrompt(recipe) });
       return row.id;

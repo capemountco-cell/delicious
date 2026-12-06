@@ -1,5 +1,7 @@
 // delicious-app: the Delicious feed backend.
-//   GET  /feed?limit=&before=      ready posts, newest first (images until their video is ready)
+//   GET  /feed?limit=&device_id=&exclude=  posts ranked for this viewer from what they liked
+//                                  (without device_id: newest first, paged with before=)
+//   GET  /posts?ids=               posts by id, in that order (the Saved tab: your likes)
 //   POST /events                   engagement events from the apps
 //   POST /audio                    voice line for a post (generated on first request, then cached)
 //   POST /tick                     one generation step (pg_cron, bearer = settings.cron_secret)
@@ -7,6 +9,7 @@
 import { speak } from "./ai.ts";
 import { insert, MEDIA_BUCKET, patch, publicURL, removeObjects, rest, rpc, settings, sha256, upload, UPLOAD_BUCKET } from "./db.ts";
 import { tick } from "./generate.ts";
+import { type Candidate, learn, rank, type Signal } from "./recommend.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_TYPES = new Set(["view", "watch", "complete", "like", "unlike", "share"]);
@@ -60,16 +63,51 @@ function publicPost(p: PostRow, s?: Stats) {
 
 // ---------- public ----------
 
+const POST_COLUMNS = "id,status,source,caption,voice_line,image_path,video_path,audio_path,published,error,created_at,ready_at,video_attempts";
+const VISIBLE = "published=eq.true&status=in.(imaged,animating,ready)&image_path=not.is.null";
+
 async function feed(url: URL): Promise<Response> {
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 12), 1), 30);
+  const device = (url.searchParams.get("device_id") ?? "").slice(0, 64);
+  if (device) return personalFeed(device, limit, url.searchParams.get("exclude") ?? "");
+
   const before = url.searchParams.get("before");
-  let q = `delicious_posts?published=eq.true&status=in.(imaged,animating,ready)&image_path=not.is.null&order=ready_at.desc&limit=${limit}`;
-  q += "&select=id,status,source,caption,voice_line,image_path,video_path,audio_path,published,error,created_at,ready_at,video_attempts";
+  let q = `delicious_posts?${VISIBLE}&order=ready_at.desc&limit=${limit}&select=${POST_COLUMNS}`;
   if (before && !Number.isNaN(Date.parse(before))) q += `&ready_at=lt.${encodeURIComponent(before)}`;
   const posts: PostRow[] = await rest(q);
   const stats = await statsFor(posts.map((p) => p.id));
   const items = posts.map((p) => publicPost(p, stats.get(p.id)));
   return json({ posts: items, next_before: posts.length === limit ? posts[posts.length - 1].ready_at : null });
+}
+
+/**
+ * The feed for one viewer. Their likes, shares, completions and watch time (sent by the apps) build a
+ * taste profile, and the newest posts are ordered by it, so every like changes what comes next.
+ * Posts already on the phone (`exclude`) and posts already watched are skipped; once everything is
+ * watched, the best older ones come round again.
+ */
+async function personalFeed(device: string, limit: number, excludeParam: string): Promise<Response> {
+  const exclude = new Set(excludeParam.split(",").filter((id) => UUID.test(id)).slice(0, 120));
+  const [posts, history]: [(PostRow & { recipe: Candidate["recipe"] })[], (Signal & { post_id: string; delicious_posts: { recipe: Candidate["recipe"] } | null })[]] = await Promise.all([
+    rest(`delicious_posts?${VISIBLE}&order=ready_at.desc&limit=400&select=${POST_COLUMNS},recipe`),
+    rest(`delicious_events?device_id=eq.${encodeURIComponent(device)}&type=in.(view,watch,complete,like,unlike,share)&order=created_at.desc&limit=1500&select=type,value_ms,post_id,delicious_posts(recipe)`),
+  ]);
+  const taste = learn(history.map((h) => ({ type: h.type, value_ms: h.value_ms, recipe: h.delicious_posts?.recipe })));
+  const seen = new Set(history.filter((h) => h.type === "view").map((h) => h.post_id));
+  const candidates = posts.filter((p) => !exclude.has(p.id)).map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
+  const page = rank(candidates, taste, seen, device).slice(0, limit);
+  const stats = await statsFor(page.map((p) => p.id));
+  // next_before is just a "there is more" marker here; the apps send what they already have as exclude.
+  return json({ posts: page.map((p) => publicPost(p, stats.get(p.id))), next_before: page.length === limit ? "more" : null });
+}
+
+async function postsByID(url: URL): Promise<Response> {
+  const ids = (url.searchParams.get("ids") ?? "").split(",").filter((id) => UUID.test(id)).slice(0, 200);
+  if (!ids.length) return json({ posts: [] });
+  const rows: PostRow[] = await rest(`delicious_posts?id=in.(${ids.join(",")})&${VISIBLE}&select=${POST_COLUMNS}`);
+  const stats = await statsFor(rows.map((p) => p.id));
+  const byID = new Map(rows.map((p) => [p.id, p]));
+  return json({ posts: ids.map((id) => byID.get(id)).filter((p): p is PostRow => !!p).map((p) => publicPost(p, stats.get(p.id))) });
 }
 
 async function events(req: Request): Promise<Response> {
@@ -362,6 +400,7 @@ Deno.serve(async (req) => {
 
   try {
     if (route[0] === "feed" && req.method === "GET") return await feed(url);
+    if (route[0] === "posts" && req.method === "GET") return await postsByID(url);
     if (route[0] === "events" && req.method === "POST") return await events(req);
     if (route[0] === "audio" && req.method === "POST") return await audio(req);
     if (route[0] === "tick" && req.method === "POST") {

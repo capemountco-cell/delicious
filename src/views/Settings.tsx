@@ -1,8 +1,8 @@
-import { clearAll, useBookmarks, useSoundOn } from "../lib/store.ts";
+import { clearLikes, useLiked, useSoundOn } from "../lib/store.ts";
 
 export default function SettingsView() {
   const [soundOn, setSoundOn] = useSoundOn();
-  const [list] = useBookmarks();
+  const [liked] = useLiked();
   return (
     <div className="screen">
       <p className="eyebrow">Delicious</p>
@@ -22,10 +22,10 @@ export default function SettingsView() {
       <div className="glass">
         <div className="row">
           <div className="label">
-            <b>Saved links and likes</b>
-            <small>{list.length} saved on this device.</small>
+            <b>Likes</b>
+            <small>{liked.length} liked on this device. Your likes fill Saved and shape what the feed shows you.</small>
           </div>
-          <button className="pill small danger" disabled={!list.length} onClick={() => confirm("Remove all saved links and likes from this device?") && clearAll()}>Clear</button>
+          <button className="pill small danger" disabled={!liked.length} onClick={() => confirm("Remove all likes from this device? Saved will be empty.") && clearLikes()}>Clear</button>
         </div>
       </div>
 
