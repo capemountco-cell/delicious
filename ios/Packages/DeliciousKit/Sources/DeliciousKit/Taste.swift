@@ -111,7 +111,8 @@ public struct SessionTaste: Sendable {
         var last: [[String: String]?] = recent.suffix(2).map { Optional($0) }
         var scenes: [String: Int] = [:]
         while !left.isEmpty {
-            let explore = (offset + out.count) % 5 == 4 && !affinity.isEmpty
+            // Only while there is something unseen to explore: among repeats it would pick the same post every time.
+            let explore = (offset + out.count) % 5 == 4 && !affinity.isEmpty && left.contains { $0.score >= -6 }
             var best = 0
             var bestValue = -Double.infinity
             for (i, item) in left.enumerated() {

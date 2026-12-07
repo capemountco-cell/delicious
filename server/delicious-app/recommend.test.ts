@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newRecipe, SCENES } from "./recipe.ts";
-import { addSignal, learn, match, quality, rank, recencyWeight, rerankUpcoming, signalWeight, similarity, steeredRecipe, unit } from "./recommend.ts";
+import { addSignal, learn, match, quality, rank, recencyWeight, rerankUpcoming, seenPenalty, signalWeight, similarity, steeredRecipe, unit } from "./recommend.ts";
 
 function seeded(seed: number) {
   let s = seed >>> 0;
@@ -197,4 +197,42 @@ test("re-ranking keeps both copies of a post that's in the queue twice", () => {
   ];
   const out = rerankUpcoming(queue, new Map(), [], "s");
   assert.deepEqual(out.map((p) => p.key).sort(), ["a", "a#1", "b"]);
+});
+
+test("seen posts come back least recently seen first, always after anything new", () => {
+  const now = Date.parse("2026-12-07T12:00:00Z");
+  const at = new Date(now - 3600_000).toISOString();
+  const posts = ["a", "b", "c", "n"].map((id) => ({ id, recipe: null, at }));
+  const seenAt = new Map([["a", now - 60_000], ["b", now - 30 * 3600_000], ["c", now - 4 * 3600_000]]);
+  const order = rank(posts, new Map(), new Set(["a", "b", "c"]), "dev", { now, seenAt }).map((p) => p.id);
+  assert.deepEqual(order, ["n", "b", "c", "a"]);
+  assert.ok(seenPenalty(now - 60_000, now) > seenPenalty(now - 48 * 3600_000, now));
+  assert.ok(seenPenalty(now - 48 * 3600_000, now) >= 12);
+});
+
+test("a post seen many times drops below one seen once at the same time", () => {
+  const now = Date.parse("2026-12-07T12:00:00Z");
+  const at = new Date(now - 3600_000).toISOString();
+  const posts = [{ id: "fav", recipe: null, at }, { id: "once", recipe: null, at }];
+  const seenAt = new Map([["fav", now - 11 * 3600_000], ["once", now - 11 * 3600_000]]);
+  const seenCount = new Map([["fav", 10], ["once", 1]]);
+  const order = rank(posts, new Map(), new Set(["fav", "once"]), "dev", { now, seenAt, seenCount }).map((p) => p.id);
+  assert.deepEqual(order, ["once", "fav"]);
+});
+
+test("a strong favourite seen many times doesn't open the feed every time", () => {
+  const now = Date.parse("2026-12-07T12:00:00Z");
+  const at = new Date(now - 3600_000).toISOString();
+  const fav = { scene: "beach", outfit: "bikini", hair: "red", skin: "tan", figure: "curvy", pose: "wink" };
+  const other = { scene: "cafe", outfit: "sweater", hair: "black", skin: "fair", figure: "slim", pose: "smile" };
+  const aff = learn(Array.from({ length: 12 }, () => ({ type: "complete", recipe: fav })));
+  const posts = [{ id: "fav", recipe: fav, at }, ...[1, 2, 3, 4, 5].map((n) => ({ id: `p${n}`, recipe: other, at }))];
+  const seen = new Set(posts.map((p) => p.id));
+  const seenAt = new Map(posts.map((p) => [p.id, now - 60_000]));
+  const seenCount = new Map(posts.map((p) => [p.id, p.id === "fav" ? 10 : 5]));
+  let first = 0;
+  for (let i = 0; i < 50; i++) {
+    if (rank(posts, aff, seen, "dev", { now, seenAt, seenCount, jitter: Math.random })[0].id === "fav") first++;
+  }
+  assert.ok(first < 10, `favourite led ${first} of 50 opens`);
 });

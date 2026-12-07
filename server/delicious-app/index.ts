@@ -105,6 +105,14 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
   const taste = learn(signals);
   const seen = new Set(history.filter((h) => h.type === "view" || h.type === "not_interested").map((h) => h.post_id));
   const recent = history.filter((h) => h.type === "view").slice(0, 2).reverse().map((h) => h.delicious_posts?.recipe ?? {});
+  // When each seen post was last on screen (history is newest first, so the first time wins).
+  const seenAt = new Map<string, number>();
+  const seenCount = new Map<string, number>();
+  for (const h of history) {
+    if (h.type !== "view") continue;
+    if (!seenAt.has(h.post_id)) seenAt.set(h.post_id, Date.parse(h.created_at));
+    seenCount.set(h.post_id, (seenCount.get(h.post_id) ?? 0) + 1);
+  }
   const popularity = new Map(stats.map((s) => [s.post_id, s]));
   // "People who liked this also liked that", from everyone's engagement (X's SimClusters idea).
   const mine = new Map(engagement.filter((e) => e.device_id === device).map((e) => [e.post_id, e.weight]));
@@ -122,7 +130,7 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
     pool = older.length ? older : posts.filter((p) => !lastFew.has(p.id));
   }
   const candidates = pool.map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
-  const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent, co, dismissed }).slice(0, limit);
+  const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent, co, dismissed, seenAt, seenCount, jitter: Math.random }).slice(0, limit);
   const items = page.map((p) => ({
     ...publicPost(p, popularity.get(p.id) as Stats | undefined),
     traits: publicTraits(p.recipe),

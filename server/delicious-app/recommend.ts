@@ -194,6 +194,18 @@ export function repeatPenalty(n: number): number {
 /** Posts at least this alike (0..1) count as look-alikes for the "never three in a row" rule. */
 export const THIRD_ALIKE = 0.6;
 
+/**
+ * How far a seen post drops: always below anything new (12), further the more recently it was on
+ * screen (up to +8 just now, fading over a day) and the more times it has been seen (+1.2 a view),
+ * so repeats rotate through everything instead of replaying the favourites.
+ */
+export function seenPenalty(seenAtMs: number | undefined, now = Date.now(), views = 1): number {
+  const timesSeen = 1.2 * Math.min(Math.max(views - 1, 0), 10);
+  if (seenAtMs === undefined) return 12 + timesSeen;
+  const hours = Math.max(0, now - seenAtMs) / 3_600_000;
+  return 12 + 8 * Math.exp(-hours / 6) + timesSeen;
+}
+
 export type Candidate = { id: string; recipe: Traits | null; at: string };
 export type Ranked<T> = T & { score: number };
 
@@ -207,19 +219,35 @@ export function rank<T extends Candidate>(
   aff: Affinity,
   seen: Set<string>,
   seed: string,
-  opts: { now?: number; popularity?: Map<string, Popularity>; recent?: Traits[]; co?: Map<string, number>; dismissed?: Dismissal[] } = {},
+  opts: {
+    now?: number;
+    popularity?: Map<string, Popularity>;
+    recent?: Traits[];
+    co?: Map<string, number>;
+    dismissed?: Dismissal[];
+    /** When each seen post was last on screen (ms): the longer ago, the sooner it comes back. */
+    seenAt?: Map<string, number>;
+    /** How many times each seen post has been on screen. */
+    seenCount?: Map<string, number>;
+    /** Fresh randomness per request, so already-seen posts come back in a new mix on every open. */
+    jitter?: () => number;
+  } = {},
 ): Ranked<T>[] {
   const now = opts.now ?? Date.now();
   const pool = posts.map((p) => {
     const ageHours = Math.max(0, (now - Date.parse(p.at)) / 3_600_000) || 0;
-    const score =
+    const base =
       match(p.recipe, aff) +
       1.2 * quality(opts.popularity?.get(p.id)) +
       1.2 * Math.exp(-ageHours / 48) +
       2 * Math.tanh((opts.co?.get(p.id) ?? 0) / 2) -
       5 * fatigue(p.recipe, opts.dismissed ?? [], now) +
-      0.6 * unit(seed + p.id) -
-      (seen.has(p.id) ? 12 : 0);
+      0.6 * unit(seed + p.id);
+    // A repeat is ordered mostly by how long ago and how often it was seen, plus fresh randomness:
+    // taste only nudges it, so a favourite doesn't open the feed every time.
+    const score = seen.has(p.id)
+      ? 0.25 * base - seenPenalty(opts.seenAt?.get(p.id), now, opts.seenCount?.get(p.id)) + 4 * (opts.jitter?.() ?? 0)
+      : base;
     return { ...p, score };
   });
   return diversify(pool, aff, opts.recent ?? [], seed);
@@ -236,7 +264,8 @@ export function diversify<T extends Candidate & { score: number }>(pool: T[], af
   const scenes = new Map<string, number>();
   while (left.length) {
     // Exploration slots are fixed positions in the feed (5th, 10th…), so re-ranking never pushes them away.
-    const explore = (offset + out.length) % 5 === 4 && aff.size > 0;
+    // Only while there is something unseen to explore: among repeats it would pick the same post every time.
+    const explore = (offset + out.length) % 5 === 4 && aff.size > 0 && left.some((p) => p.score >= -6);
     let best = 0;
     let bestValue = -Infinity;
     for (let i = 0; i < left.length; i++) {
