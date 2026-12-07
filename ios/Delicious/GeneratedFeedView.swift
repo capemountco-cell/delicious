@@ -19,6 +19,7 @@ struct GeneratedFeedView: View {
     @AppStorage(Settings.autoplayKey) private var autoplay = Settings.autoplayDefault
 
     @State private var position: String?
+    @State private var showPaywall = false
 
     init(isActive: Bool, fixedPosts: [Post]? = nil, startID: String? = nil, onSettings: (() -> Void)? = nil, onClose: (() -> Void)? = nil) {
         self.isActive = isActive
@@ -58,7 +59,8 @@ struct GeneratedFeedView: View {
                                 soundOn: soundOn,
                                 voice: voice,
                                 onTogglePause: { playback.togglePause() },
-                                onNotInterested: { notInterested(in: post) }
+                                onNotInterested: { notInterested(in: post) },
+                                onLocked: { showPaywall = true }
                             )
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(post.feedKey)
@@ -142,6 +144,13 @@ struct GeneratedFeedView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: voice.errorMessage)
+        .sheet(isPresented: $showPaywall) {
+            PaywallView()
+                .environment(model)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(SettingsView.sheetBackground)
+                .presentationCornerRadius(24)
+        }
         .onAppear {
             playback.configure(posts: posts, muted: muted)
             playback.onLoop = { key in
@@ -260,6 +269,7 @@ private struct PostPageView: View {
     let voice: VoicePlayer
     let onTogglePause: () -> Void
     let onNotInterested: () -> Void
+    let onLocked: () -> Void
 
     @Environment(GeneratedModel.self) private var model
     @State private var hearts: [HeartBurst] = []
@@ -287,7 +297,21 @@ private struct PostPageView: View {
                 LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .init(x: 0.5, y: 0.58), endPoint: .bottom)
                     .allowsHitTesting(false)
 
-                if isCurrent && isPaused {
+                if locked {
+                    // Videos are behind the paywall: a big play button that opens it.
+                    Button(action: onLocked) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 34, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 88, height: 88)
+                            .background(Circle().fill(.ultraThinMaterial))
+                            .overlay(Circle().stroke(Theme.hairline, lineWidth: 1))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Play video")
+                    .accessibilityHint("Opens the video pass")
+                } else if isCurrent && isPaused {
                     Image(systemName: "play.fill")
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.white)
@@ -311,7 +335,7 @@ private struct PostPageView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { location in doubleTap(at: location) }
-            .onTapGesture { onTogglePause() }
+            .onTapGesture { if locked { onLocked() } else { onTogglePause() } }
             .onLongPressGesture(minimumDuration: 0.5) { showOptions = true }
         }
         .onAppear { drift = true }
@@ -325,6 +349,8 @@ private struct PostPageView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(post.caption ?? "Post")
     }
+
+    private var locked: Bool { model.isLocked(post) }
 
     @ViewBuilder
     private var still: some View {

@@ -45,6 +45,50 @@ final class GeneratedTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
     }
 
+    func testLockedFeedCarriesAccess() async throws {
+        let http = StubHTTP()
+        let api = GeneratedAPI(base: base, http: http)
+        http.on(api.feedURL(deviceID: "dev").absoluteString, """
+        {"posts":[
+          {"id":"a","kind":"image","video_url":null,"has_video":true,"image_url":"https://cdn.example.com/a.png"},
+          {"id":"b","kind":"video","video_url":"https://cdn.example.com/b.mp4","image_url":"https://cdn.example.com/b.png"}
+        ],"next_before":null,"access":{"paywall":true,"subscribed":false,"expires_at":null,"price":0.99,"currency":"USDC"}}
+        """, contentType: "application/json")
+        let page = try await api.feed(deviceID: "dev")
+        XCTAssertTrue(page.posts[0].hasVideo)
+        XCTAssertNil(page.posts[0].videoURL)
+        XCTAssertTrue(page.posts[1].hasVideo, "a post with a video URL has a video")
+        let access = try XCTUnwrap(page.access)
+        XCTAssertTrue(access.isLocked)
+        XCTAssertEqual(access.price, 0.99)
+        XCTAssertFalse(Access(paywall: true, subscribed: true).isLocked)
+        XCTAssertFalse(Access().isLocked)
+    }
+
+    func testPaymentRequestAndCheck() async throws {
+        let http = StubHTTP()
+        let api = GeneratedAPI(base: base, http: http)
+        let id = "6f1c2d9e-0000-4000-8000-000000000001"
+        http.on(base.appendingPathComponent("pay").absoluteString, """
+        {"id":"\(id)","status":"pending","amount":0.99,"currency":"USDC","network":"Solana","recipient":"Wallet111","reference":"Ref111","url":"solana:Wallet111?amount=0.99","expires_at":"2026-12-07T12:30:00.000Z"}
+        """, contentType: "application/json")
+        http.on(api.paymentURL(id: id, deviceID: "dev").absoluteString, """
+        {"id":"\(id)","status":"paid","amount":0.99,"currency":"USDC","recipient":"Wallet111","url":"solana:Wallet111?amount=0.99","expires_at":"2026-12-07T12:30:00.000Z",
+         "access":{"paywall":true,"subscribed":true,"expires_at":"2027-01-06T12:00:00.000Z","price":0.99,"currency":"USDC"}}
+        """, contentType: "application/json")
+        let p = try await api.startPayment(deviceID: "dev")
+        XCTAssertEqual(p.url, "solana:Wallet111?amount=0.99")
+        XCTAssertFalse(p.isPaid)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: http.postedBodies[0]) as? [String: Any])
+        XCTAssertEqual(body["device_id"] as? String, "dev")
+        let checked = try await api.checkPayment(id: id, deviceID: "dev")
+        XCTAssertTrue(checked.isPaid)
+        XCTAssertEqual(checked.access?.subscribed, true)
+        XCTAssertEqual(api.paymentURL(id: id, deviceID: "dev").path, "/functions/v1/delicious-app/pay/\(id)")
+        let items = URLComponents(url: api.postsURL(ids: ["a"], deviceID: "dev"), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items.first(where: { $0.name == "device_id" })?.value, "dev")
+    }
+
     func testServerErrorMessageIsShown() async {
         let http = StubHTTP()
         let api = GeneratedAPI(base: base, http: http)

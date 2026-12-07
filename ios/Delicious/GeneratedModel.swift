@@ -17,6 +17,8 @@ final class GeneratedModel {
     private(set) var savedPosts: [Post] = []
     private(set) var savedLoaded = false
     private(set) var savedError: String?
+    /// Whether videos are behind the paywall for this iPhone, as the server last said.
+    private(set) var access = Access()
 
     var liked: Set<String> { Set(likedIDs) }
 
@@ -61,6 +63,7 @@ final class GeneratedModel {
         defer { isLoading = false }
         do {
             let page = try await api.feed(deviceID: deviceID, exclude: posts.map(\.id))
+            if let a = page.access { setAccess(a) }
             let before = posts.count
             // New posts, or once everything's been seen, earlier ones coming round again.
             posts = curated(PostList.extending(posts, with: page.posts))
@@ -125,7 +128,7 @@ final class GeneratedModel {
         guard let api else { savedLoaded = true; return }
         let ids = likedIDs
         do {
-            let found = try await api.posts(ids: ids)
+            let found = try await api.posts(ids: ids, deviceID: deviceID)
             // Likes made while the request was out stay, in their place.
             let byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let known = Dictionary(savedPosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -135,6 +138,47 @@ final class GeneratedModel {
             savedError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
         savedLoaded = true
+    }
+
+    // MARK: Paywall
+
+    /// When the paywall is on and this iPhone hasn't paid, videos come as stills with a play button.
+    func isLocked(_ post: Post) -> Bool { post.videoURL == nil && access.isLocked }
+
+    func startPayment() async throws -> Payment {
+        guard let api else { throw GeneratedError.server("Payments aren't available right now.") }
+        return try await api.startPayment(deviceID: deviceID)
+    }
+
+    func checkPayment(_ payment: Payment) async throws -> Payment {
+        guard let api else { throw GeneratedError.server("Payments aren't available right now.") }
+        let checked = try await api.checkPayment(id: payment.id, deviceID: deviceID)
+        if let a = checked.access { setAccess(a) }
+        return checked
+    }
+
+    /// Once paid, the posts already loaded get their videos.
+    private func setAccess(_ a: Access) {
+        let unlocked = access.isLocked && !a.isLocked
+        access = a
+        if unlocked { Task { await unlockLoaded() } }
+    }
+
+    private func unlockLoaded() async {
+        guard let api else { return }
+        let ids = Array(Set(posts.map(\.id)).union(savedPosts.map(\.id)))
+        guard !ids.isEmpty, let found = try? await api.posts(ids: ids, deviceID: deviceID) else { return }
+        let byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        func fill(_ p: Post) -> Post {
+            guard p.videoURL == nil, let f = byID[p.id], f.videoURL != nil else { return p }
+            var copy = p
+            copy.videoURL = f.videoURL
+            copy.kind = f.kind
+            copy.hasVideo = true
+            return copy
+        }
+        posts = posts.map(fill)
+        savedPosts = savedPosts.map(fill)
     }
 
     // MARK: Curation

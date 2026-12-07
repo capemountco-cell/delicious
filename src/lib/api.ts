@@ -18,6 +18,25 @@ export type Post = {
   score?: number;
   /** This post's place in the feed: its id, or id#n when the feed has come round to it again. */
   key?: string;
+  /** There is a video for this post (it may be held back behind the paywall). */
+  has_video?: boolean;
+};
+
+/** The paywall: when on and not subscribed, posts show as stills with a play button that opens it. */
+export type Access = { paywall: boolean; subscribed: boolean; expires_at: string | null; price: number; currency: "USDC" };
+
+/** A Solana Pay request: USDC straight to the owner's wallet. `url` opens a wallet; it's also the QR code. */
+export type Payment = {
+  id: string;
+  status: "pending" | "paid" | "expired";
+  amount: number;
+  currency: "USDC";
+  network: "Solana";
+  recipient: string;
+  reference: string;
+  url: string;
+  expires_at: string;
+  access?: Access;
 };
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -28,7 +47,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 /** Next posts ranked for this device. `have` is what's already loaded (newest last), so nothing repeats. */
-export function loadFeed(have: string[]): Promise<{ posts: Post[]; next_before: string | null }> {
+export function loadFeed(have: string[]): Promise<{ posts: Post[]; next_before: string | null; access?: Access }> {
   const q = new URLSearchParams({ limit: "10", device_id: deviceId() });
   if (have.length) q.set("exclude", have.slice(-140).join(","));
   return call(`/feed?${q}`);
@@ -37,8 +56,13 @@ export function loadFeed(have: string[]): Promise<{ posts: Post[]; next_before: 
 /** Posts by id, in the same order (the Saved tab shows your likes). */
 export function postsByID(ids: string[]): Promise<{ posts: Post[] }> {
   if (!ids.length) return Promise.resolve({ posts: [] });
-  return call(`/posts?ids=${ids.slice(0, 200).join(",")}`);
+  return call(`/posts?ids=${ids.slice(0, 200).join(",")}&device_id=${encodeURIComponent(deviceId())}`);
 }
+
+export const startPayment = () =>
+  call<Payment>("/pay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device_id: deviceId() }) });
+
+export const checkPayment = (id: string) => call<Payment>(`/pay/${id}?device_id=${encodeURIComponent(deviceId())}`);
 
 export function voiceFor(postId: string): Promise<{ url: string; text: string }> {
   return call("/audio", {
@@ -92,7 +116,18 @@ export type Overview = {
   created_today: number;
 };
 
-export type AdminSettings = { daily_cap: number; paused: boolean; voice_id: string; image_model: string; text_model: string; video_model: string };
+export type AdminSettings = {
+  daily_cap: number;
+  paused: boolean;
+  voice_id: string;
+  image_model: string;
+  text_model: string;
+  video_model: string;
+  /** Solana wallet that receives subscription payments (USDC). */
+  wallet_address?: string;
+  paywall_enabled?: boolean;
+  sub_price_usdc?: number;
+};
 
 export class SignedOut extends Error {}
 

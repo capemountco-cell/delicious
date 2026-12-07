@@ -171,3 +171,26 @@ a { color: inherit; text-decoration: none; }
 @keyframes settings-rise { from { transform: translateY(100%); } }
 @keyframes settings-fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .settings-backdrop, .settings-sheet { animation: none; } }
+
+/* Paywall: the same dark sheet, centred content, a white QR card. */
+.settings-head h2 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.paywall { padding: 0 0 24px; text-align: center; }
+.paywall .pill { width: auto; min-width: 220px; margin: 18px auto 0; text-decoration: none; }
+.paywall-price { margin: 18px 20px 0; font-size: 15px; color: #8e8e93; }
+.paywall-price b { font-size: 34px; font-weight: 700; color: #fff; letter-spacing: -0.02em; margin-right: 6px; }
+.paywall-note { margin: 8px 32px 0; font-size: 14px; line-height: 20px; color: #8e8e93; }
+.paywall-qr { margin: 20px auto 0; width: 240px; height: 240px; border-radius: 20px; background: #fff; display: grid; place-items: center; }
+.paywall-qr img { width: 220px; height: 220px; image-rendering: pixelated; }
+.paywall-qr .loader { border-color: rgba(0, 0, 0, 0.15); border-top-color: #000; }
+.paywall-status { margin: 16px 20px 0; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 14px; color: #fff; }
+.paywall-status .loader { width: 16px; height: 16px; border-width: 2px; }
+.paywall-fine { margin: 14px 32px 0; font-size: 12px; line-height: 17px; color: #636366; }
+.paywall-error { margin: 16px 32px 0; font-size: 14px; line-height: 20px; color: #ff6b6b; }
+.paywall-done { padding: 28px 32px 8px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.paywall-done svg { width: 56px; height: 56px; stroke-width: 1.4; }
+.paywall-done p { margin: 0; font-size: 16px; line-height: 22px; color: #d1d1d6; }
+
+/* A still behind the paywall: a big play button in the middle that opens it. */
+.locked-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6; width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center; color: #fff; }
+.locked-play svg { width: 34px; height: 34px; margin-left: 4px; }
+.locked-play:active { transform: translate(-50%, -50%) scale(0.94); }

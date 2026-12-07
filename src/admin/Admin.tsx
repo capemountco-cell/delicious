@@ -265,6 +265,29 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         </section>
       )}
 
+      {settings && (
+        <section>
+          <div className="eyebrow">Video subscription</div>
+          <div className="settings-grid">
+            <div className="glass row" style={{ minHeight: 0 }}>
+              <div className="label">
+                <b id="paywall-label">Paywall</b>
+                <small>{settings.paywall_enabled ? "On: tapping play on a still asks for a subscription, paid in USDC on Solana." : "Off: everyone sees videos for free."}</small>
+              </div>
+              <button className="switch" role="switch" aria-checked={!!settings.paywall_enabled} aria-labelledby="paywall-label" onClick={() => saveSettings({ paywall_enabled: !settings.paywall_enabled })} />
+            </div>
+            <label className="glass">
+              <span className="eyebrow">Price for 30 days (USDC)</span>
+              <input type="number" min={0.1} step={0.01} defaultValue={settings.sub_price_usdc ?? 0.99} onBlur={(e) => { const n = Number(e.target.value); if (n >= 0.1 && n !== settings.sub_price_usdc) saveSettings({ sub_price_usdc: n }); }} />
+            </label>
+            <label className="glass">
+              <span className="eyebrow">Your Solana wallet (receives payments)</span>
+              <input type="text" spellCheck={false} defaultValue={settings.wallet_address ?? ""} onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== settings.wallet_address) saveSettings({ wallet_address: v }); }} />
+            </label>
+          </div>
+        </section>
+      )}
+
       <section>
         <div className="eyebrow">
           Posts

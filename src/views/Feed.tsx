@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { extendFeed, rerankUpcoming } from "../../server/delicious-app/recommend.ts";
-import { loadFeed, voiceFor, type Post } from "../lib/api.ts";
+import { loadFeed, postsByID, voiceFor, type Post } from "../lib/api.ts";
+import { isLocked, onAccess, setAccess, useAccess } from "../lib/access.ts";
 import { compact } from "../lib/links.ts";
 import { deviceId, useAutoplay, useLiked, useSoundOn } from "../lib/store.ts";
 import { onTaste, recentTraits, session, track } from "../lib/taste.ts";
 import { Heart, Play, Share, Stop, Voice } from "../icons.tsx";
 import { HomeScreenBanner } from "./HomeScreenBanner.tsx";
 import { Pager } from "./Pager.tsx";
+import { Paywall } from "./Paywall.tsx";
 
 /** Re-orders the posts after the one on screen with what this session has shown so far. */
 function curate(list: Post[], current: number): Post[] {
@@ -32,6 +34,7 @@ export default function FeedView({ active }: { active: boolean }) {
     loading.current = true;
     try {
       const page = await loadFeed(list.current.map((p) => p.id));
+      setAccess(page.access);
       // New candidates (or, once everything's been seen, earlier posts coming round again) join
       // the queue and are curated with everything else not yet on screen.
       const grown = extendFeed(list.current, page.posts);
@@ -69,6 +72,23 @@ export default function FeedView({ active }: { active: boolean }) {
         if (strong) more();
       }),
     [more],
+  );
+
+  // Just subscribed: the posts already loaded came without their videos, so fetch them again.
+  useEffect(
+    () =>
+      onAccess(async (a) => {
+        if (isLocked(a)) return;
+        const ids = [...new Set(list.current.map((p) => p.id))];
+        const { posts: fresh } = await postsByID(ids).catch(() => ({ posts: [] as Post[] }));
+        const byID = new Map(fresh.map((p) => [p.id, p]));
+        list.current = list.current.map((p) => {
+          const f = byID.get(p.id);
+          return f ? { ...p, kind: f.kind, video_url: f.video_url } : p;
+        });
+        setPosts(list.current);
+      }),
+    [],
   );
 
   const onIndex = useCallback(
@@ -127,6 +147,9 @@ export function PostPage({ post, active, onNotInterested }: { post: Post; active
   const [voiceText, setVoiceText] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
+  const [paywall, setPaywall] = useState(false);
+  const access = useAccess();
+  const locked = !post.video_url && isLocked(access);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastTap = useRef(0);
@@ -295,8 +318,18 @@ export function PostPage({ post, active, onNotInterested }: { post: Post; active
       )}
       <div className="shade top" />
       <div className="shade" />
-      {paused && (
+      {paused && !locked && (
         <div className="pause-badge"><span className="blur"><Play /></span></div>
+      )}
+      {locked && (
+        <button
+          className="locked-play blur"
+          aria-label="Play video"
+          onClick={(e) => { e.stopPropagation(); setPaywall(true); }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <Play />
+        </button>
       )}
       {hearts.map((h) => (
         <Heart key={h.id} className="heart-pop" style={{ left: h.x, top: h.y }} />
@@ -334,6 +367,7 @@ export function PostPage({ post, active, onNotInterested }: { post: Post; active
         </div>
       )}
       {toast && <div className="toast blur" role="status">{toast}</div>}
+      {paywall && <Paywall onClose={() => setPaywall(false)} />}
     </div>
   );
 }

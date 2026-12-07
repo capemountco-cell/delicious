@@ -5,10 +5,14 @@
 //   POST /events                   engagement events from the apps
 //   POST /audio                    voice line for a post (generated on first request, then cached)
 //   POST /tick                     one generation step (pg_cron, bearer = settings.cron_secret)
+//   GET  /access?device_id=        paywall state for this device (on/off, subscribed until)
+//   POST /pay                      a Solana Pay request (USDC to the owner's wallet) for 30 days of videos
+//   GET  /pay/:id?device_id=       checks the blockchain for that payment
 //   /admin/*                       admin API (first run creates the password + PIN; login → bearer token)
 import { speak } from "./ai.ts";
 import { insert, MEDIA_BUCKET, patch, publicURL, removeObjects, rest, rpc, settings, sha256, upload, UPLOAD_BUCKET } from "./db.ts";
 import { tick } from "./generate.ts";
+import { access, checkPayment, createPayment, isSolanaAddress, paywallOn } from "./pay.ts";
 import { type Candidate, coEngagement, type Engagement, learn, type Popularity, publicTraits, rank, REPEAT_GAP, type Signal, type Traits } from "./recommend.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,11 +52,13 @@ async function statsFor(ids: string[]): Promise<Map<string, Stats>> {
   return new Map(rows.map((r) => [r.post_id, r]));
 }
 
-function publicPost(p: PostRow, s?: Stats) {
+/** `locked`: the paywall is on and this viewer hasn't paid, so videos show as their still with a play button. */
+function publicPost(p: PostRow, s?: Stats, locked = false) {
   return {
     id: p.id,
-    kind: p.video_path ? "video" : "image",
-    video_url: publicURL(p.video_path),
+    kind: p.video_path && !locked ? "video" : "image",
+    video_url: locked ? null : publicURL(p.video_path),
+    has_video: !!p.video_path,
     image_url: publicURL(p.image_path),
     caption: p.caption,
     has_voice: !!p.voice_line,
@@ -74,9 +80,9 @@ async function feed(url: URL): Promise<Response> {
   const before = url.searchParams.get("before");
   let q = `delicious_posts?${VISIBLE}&order=ready_at.desc&limit=${limit}&select=${POST_COLUMNS}`;
   if (before && !Number.isNaN(Date.parse(before))) q += `&ready_at=lt.${encodeURIComponent(before)}`;
-  const posts: PostRow[] = await rest(q);
+  const [posts, cfg]: [PostRow[], Record<string, unknown>] = await Promise.all([rest(q), settings()]);
   const stats = await statsFor(posts.map((p) => p.id));
-  const items = posts.map((p) => publicPost(p, stats.get(p.id)));
+  const items = posts.map((p) => publicPost(p, stats.get(p.id), paywallOn(cfg)));
   return json({ posts: items, next_before: posts.length === limit ? posts[posts.length - 1].ready_at : null });
 }
 
@@ -95,12 +101,15 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
   const exclude = new Set(shown);
   type Row = PostRow & { recipe: Traits | null };
   type History = { type: string; value_ms: number | null; duration_ms: number | null; post_id: string; created_at: string; delicious_posts: { recipe: Traits | null } | null };
-  const [posts, history, stats, engagement]: [Row[], History[], (Popularity & { post_id: string })[], Engagement[]] = await Promise.all([
+  const cfg = await settings();
+  const [posts, history, stats, engagement, acc]: [Row[], History[], (Popularity & { post_id: string })[], Engagement[], Awaited<ReturnType<typeof access>>] = await Promise.all([
     rest(`delicious_posts?${VISIBLE}&order=ready_at.desc&limit=400&select=${POST_COLUMNS},recipe`),
     rest(`delicious_events?device_id=eq.${encodeURIComponent(device)}&order=created_at.desc&limit=2000&select=type,value_ms,duration_ms,post_id,created_at,delicious_posts(recipe)`),
     rest("delicious_post_stats?select=post_id,views,likes,completes,shares,audio_plays,quick_skips,not_interested&limit=5000"),
     allEngagement(),
+    access(device, cfg),
   ]);
+  const locked = acc.paywall && !acc.subscribed;
   const signals: Signal[] = history.map((h) => ({ type: h.type, value_ms: h.value_ms, duration_ms: h.duration_ms, recipe: h.delicious_posts?.recipe, at: h.created_at }));
   const taste = learn(signals);
   const seen = new Set(history.filter((h) => h.type === "view" || h.type === "not_interested").map((h) => h.post_id));
@@ -132,12 +141,12 @@ async function personalFeed(device: string, limit: number, excludeParam: string)
   const candidates = pool.map((p) => ({ ...p, at: p.ready_at ?? p.created_at }));
   const page = rank<Row & Candidate>(candidates, taste, seen, device, { popularity, recent, co, dismissed, seenAt, seenCount, jitter: Math.random }).slice(0, limit);
   const items = page.map((p) => ({
-    ...publicPost(p, popularity.get(p.id) as Stats | undefined),
+    ...publicPost(p, popularity.get(p.id) as Stats | undefined, locked),
     traits: publicTraits(p.recipe),
     score: Math.round(p.score * 1000) / 1000,
   }));
   // next_before is just a "there is more" marker: always, unless there are no posts at all yet.
-  return json({ posts: items, next_before: page.length ? "more" : null });
+  return json({ posts: items, next_before: page.length ? "more" : null, access: acc });
 }
 
 /** Net positive engagement per device and post (last 60 days), read in pages of 1000. */
@@ -154,10 +163,15 @@ async function allEngagement(): Promise<Engagement[]> {
 async function postsByID(url: URL): Promise<Response> {
   const ids = (url.searchParams.get("ids") ?? "").split(",").filter((id) => UUID.test(id)).slice(0, 200);
   if (!ids.length) return json({ posts: [] });
-  const rows: PostRow[] = await rest(`delicious_posts?id=in.(${ids.join(",")})&${VISIBLE}&select=${POST_COLUMNS}`);
+  const device = (url.searchParams.get("device_id") ?? "").slice(0, 64);
+  const [rows, acc]: [PostRow[], Awaited<ReturnType<typeof access>>] = await Promise.all([
+    rest(`delicious_posts?id=in.(${ids.join(",")})&${VISIBLE}&select=${POST_COLUMNS}`),
+    settings().then((cfg) => access(device, cfg)),
+  ]);
+  const locked = acc.paywall && !acc.subscribed;
   const stats = await statsFor(rows.map((p) => p.id));
   const byID = new Map(rows.map((p) => [p.id, p]));
-  return json({ posts: ids.map((id) => byID.get(id)).filter((p): p is PostRow => !!p).map((p) => publicPost(p, stats.get(p.id))) });
+  return json({ posts: ids.map((id) => byID.get(id)).filter((p): p is PostRow => !!p).map((p) => publicPost(p, stats.get(p.id), locked)), access: acc });
 }
 
 async function events(req: Request): Promise<Response> {
@@ -386,6 +400,9 @@ async function adminSettings(req: Request): Promise<Response> {
       image_model: (v) => typeof v === "string" && v.length < 60,
       text_model: (v) => typeof v === "string" && v.length < 60,
       video_model: (v) => typeof v === "string" && v.length < 60,
+      wallet_address: isSolanaAddress,
+      paywall_enabled: (v) => typeof v === "boolean",
+      sub_price_usdc: (v) => typeof v === "number" && v >= 0.1 && v <= 1000,
     };
     const rows = Object.entries(body ?? {})
       .filter(([k, v]) => allowed[k]?.(v))
@@ -454,6 +471,20 @@ Deno.serve(async (req) => {
     if (route[0] === "posts" && req.method === "GET") return await postsByID(url);
     if (route[0] === "events" && req.method === "POST") return await events(req);
     if (route[0] === "audio" && req.method === "POST") return await audio(req);
+    if (route[0] === "access" && req.method === "GET") {
+      return json(await access((url.searchParams.get("device_id") ?? "").slice(0, 64), await settings()));
+    }
+    if (route[0] === "pay" && !route[1] && req.method === "POST") {
+      const body = await req.json().catch(() => null);
+      const device = String(body?.device_id ?? "").slice(0, 64);
+      if (!device) return json({ error: "device_id required" }, 400);
+      const res = await createPayment(device, await settings());
+      return json(res, "error" in res ? 409 : 200);
+    }
+    if (route[0] === "pay" && route[1] && UUID.test(route[1]) && req.method === "GET") {
+      const res = await checkPayment(route[1], (url.searchParams.get("device_id") ?? "").slice(0, 64), await settings());
+      return res ? json(res) : json({ error: "Not found" }, 404);
+    }
     if (route[0] === "tick" && req.method === "POST") {
       const auth = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
       // The cron secret lives in delicious_settings (no client access), written by the pg_cron setup.

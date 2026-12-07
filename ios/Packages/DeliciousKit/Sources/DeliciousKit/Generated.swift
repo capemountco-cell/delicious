@@ -16,6 +16,8 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
     public var traits: [String: String]?
     /// The server's score for this viewer.
     public var score: Double?
+    /// The post has a video, even when it is held back behind the paywall (then `videoURL` is nil).
+    public var hasVideo: Bool = false
     /// How many times the feed has come round to this post before (0 the first time).
     public var round: Int = 0
 
@@ -27,6 +29,7 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
         case videoURL = "video_url"
         case imageURL = "image_url"
         case hasVoice = "has_voice"
+        case hasVideo = "has_video"
         case createdAt = "created_at"
     }
 
@@ -55,6 +58,7 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         traits = try? c.decodeIfPresent([String: String].self, forKey: .traits)
         score = try? c.decodeIfPresent(Double.self, forKey: .score)
+        hasVideo = try c.decodeIfPresent(Bool.self, forKey: .hasVideo) ?? (videoURL != nil)
     }
 
     /// Videos play, images get a slow drift; a post with neither is skipped.
@@ -64,11 +68,59 @@ public struct Post: Codable, Hashable, Identifiable, Sendable {
 public struct PostPage: Decodable, Sendable {
     public var posts: [Post]
     public var nextBefore: String?
+    /// The paywall state for this device, sent with every page.
+    public var access: Access?
 
     enum CodingKeys: String, CodingKey {
-        case posts
+        case posts, access
         case nextBefore = "next_before"
     }
+}
+
+/// Whether videos are behind the paywall for this device (a 30-day pass paid in USDC on Solana).
+public struct Access: Codable, Hashable, Sendable {
+    public var paywall: Bool
+    public var subscribed: Bool
+    public var expiresAt: String?
+    public var price: Double
+    public var currency: String
+
+    enum CodingKeys: String, CodingKey {
+        case paywall, subscribed, price, currency
+        case expiresAt = "expires_at"
+    }
+
+    public init(paywall: Bool = false, subscribed: Bool = false, expiresAt: String? = nil, price: Double = 0.99, currency: String = "USDC") {
+        self.paywall = paywall
+        self.subscribed = subscribed
+        self.expiresAt = expiresAt
+        self.price = price
+        self.currency = currency
+    }
+
+    /// Stills show a play button that opens the paywall.
+    public var isLocked: Bool { paywall && !subscribed }
+}
+
+/// A Solana Pay request: the QR code and wallet link carry `url`; the server watches for the transfer.
+public struct Payment: Decodable, Hashable, Sendable {
+    public var id: String
+    public var status: String
+    public var amount: Double
+    public var currency: String
+    public var recipient: String
+    public var url: String
+    public var expiresAt: String
+    /// Sent once the payment is checked: the device's new paywall state.
+    public var access: Access?
+
+    enum CodingKeys: String, CodingKey {
+        case id, status, amount, currency, recipient, url, access
+        case expiresAt = "expires_at"
+    }
+
+    public var isPaid: Bool { status == "paid" }
+    public var isExpired: Bool { status == "expired" }
 }
 
 /// Engagement sent to the server, so the admin page can show what people watch.
@@ -208,19 +260,43 @@ public struct GeneratedAPI: Sendable {
         return try JSONDecoder().decode(PostPage.self, from: r.data)
     }
 
-    public func postsURL(ids: [String]) -> URL {
+    public func postsURL(ids: [String], deviceID: String? = nil) -> URL {
         var comps = URLComponents(url: base.appendingPathComponent("posts"), resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "ids", value: ids.prefix(200).joined(separator: ","))]
+        var items = [URLQueryItem(name: "ids", value: ids.prefix(200).joined(separator: ","))]
+        if let deviceID { items.append(URLQueryItem(name: "device_id", value: deviceID)) }
+        comps.queryItems = items
         return comps.url!
     }
 
     /// Posts by id, in the same order (Saved shows your likes). Deleted posts are left out.
-    public func posts(ids: [String]) async throws -> [Post] {
+    /// With a device id, videos come back unlocked once that device has paid.
+    public func posts(ids: [String], deviceID: String? = nil) async throws -> [Post] {
         guard !ids.isEmpty else { return [] }
-        let r = try await http.get(postsURL(ids: ids), headers: ["Accept": "application/json"])
+        let r = try await http.get(postsURL(ids: ids, deviceID: deviceID), headers: ["Accept": "application/json"])
         try check(r)
         struct Body: Decodable { var posts: [Post] }
         return try JSONDecoder().decode(Body.self, from: r.data).posts
+    }
+
+    /// Opens (or reuses) a payment request for a 30-day video pass on this device.
+    public func startPayment(deviceID: String) async throws -> Payment {
+        let body = try JSONSerialization.data(withJSONObject: ["device_id": deviceID])
+        let r = try await http.post(base.appendingPathComponent("pay"), body: body, headers: ["Content-Type": "application/json"])
+        try check(r)
+        return try JSONDecoder().decode(Payment.self, from: r.data)
+    }
+
+    public func paymentURL(id: String, deviceID: String) -> URL {
+        var comps = URLComponents(url: base.appendingPathComponent("pay").appendingPathComponent(id), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "device_id", value: deviceID)]
+        return comps.url!
+    }
+
+    /// Asks the server to look for the transfer on chain; returns the request's status.
+    public func checkPayment(id: String, deviceID: String) async throws -> Payment {
+        let r = try await http.get(paymentURL(id: id, deviceID: deviceID), headers: ["Accept": "application/json"])
+        try check(r)
+        return try JSONDecoder().decode(Payment.self, from: r.data)
     }
 
     public func send(_ events: [EngagementEvent], deviceID: String) async throws {
