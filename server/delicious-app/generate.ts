@@ -26,7 +26,7 @@ type Post = {
 };
 
 const MAX_VIDEO_ATTEMPTS = 4;
-/** Every post should become a video: when this many images are waiting for one, no new images are made. */
+/** Every post should become a video: when this many images are waiting for one, no new images are made (unless xAI is out of credits). */
 export const MAX_WAITING_FOR_VIDEO = 3;
 /** Out of xAI credits: a billing problem, not the post's fault, so it never uses up the post's tries. */
 export const isBillingError = (e: unknown) => /credit|spending limit/i.test(String(e));
@@ -55,9 +55,11 @@ async function topUp(dailyCap: number): Promise<string | null> {
   since.setUTCHours(0, 0, 0, 0);
   const today: { id: string }[] = await rest(`delicious_posts?created_at=gte.${since.toISOString()}&select=id`);
   if (today.length >= dailyCap) return null;
-  // Don't pay for images that can't be animated yet (e.g. xAI is out of credits): wait for videos to catch up.
+  // Normally new images wait for videos to catch up. While xAI is out of credits, images keep coming
+  // as stills (the feed must never run dry); they animate once credits are back.
   const waiting: { id: string }[] = await rest(`delicious_posts?status=eq.imaged&video_attempts=lt.${MAX_VIDEO_ATTEMPTS}&select=id&limit=${MAX_WAITING_FOR_VIDEO}`);
-  if (waiting.length >= MAX_WAITING_FOR_VIDEO) return null;
+  const outOfCredits: { id: string }[] = await rest("delicious_posts?status=eq.imaged&error=ilike.*credits*&select=id&limit=1");
+  if (waiting.length >= MAX_WAITING_FOR_VIDEO && !outOfCredits.length) return null;
   // Everyone's engagement steers what gets made next: new recipes lean toward traits people liked,
   // watched through or asked to hear in the last two weeks (and away from quick skips).
   const twoWeeks = new Date(Date.now() - 14 * 86_400_000).toISOString();
